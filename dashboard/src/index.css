@@ -1,0 +1,167 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource/gabarito/400.css";
+@import "@fontsource/gabarito/500.css";
+@import "@fontsource/gabarito/600.css";
+@import "@fontsource/noto-sans-arabic/400.css";
+@import "@fontsource/noto-sans-arabic/500.css";
+@import "@fontsource/noto-sans-arabic/600.css";
+@import "leaflet/dist/leaflet.css";
+
+/*
+ * Brand fonts (VI): Thmanyah Serif Display for headings, The Year of Handicrafts for body text,
+ * Gabarito for numbers and Latin. The installed copy is used first (local()), then the files in
+ * public/fonts/. Noto Sans Arabic stays as the fallback while they load.
+ */
+@font-face {
+  font-family: "Nidaa Heading";
+  src: local("Thmanyah Serif Display"), local("ThmanyahSerifDisplay-Regular"), url("/fonts/thmanyahserifdisplay-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Nidaa Heading";
+  src: local("Thmanyah Serif Display Medium"), local("ThmanyahSerifDisplay-Medium"), url("/fonts/thmanyahserifdisplay-Medium.otf") format("opentype");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Nidaa Body";
+  src: local("The Year of Handicrafts"), local("TheYearofHandicrafts-Regular"), url("/fonts/TheYearofHandicrafts-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Nidaa Body";
+  src: local("The Year of Handicrafts Medium"), local("TheYearofHandicrafts-Medium"), url("/fonts/TheYearofHandicrafts-Medium.otf") format("opentype");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Nidaa Body";
+  src: local("The Year of Handicrafts SemiBold"), local("TheYearofHandicrafts-SemiBold"), url("/fonts/TheYearofHandicrafts-SemiBold.otf") format("opentype");
+  font-weight: 600;
+  font-display: swap;
+}
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: "Nidaa Body", "Noto Sans Arabic", "Gabarito", system-ui, sans-serif;
+  --font-heading: "Nidaa Heading", "Noto Sans Arabic", "Gabarito", system-ui, sans-serif;
+  --font-num: "Gabarito", "Noto Sans Arabic", system-ui, sans-serif;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-brand: var(--brand);
+  --color-p1: var(--p1);
+  --color-p1-bg: var(--p1-bg);
+  --color-p2: var(--p2);
+  --color-p2-bg: var(--p2-bg);
+  --color-p3: var(--p3);
+  --color-p3-bg: var(--p3-bg);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+/* Values come from the re-branded shadcn kit in Figma (file "nidaa"). */
+:root {
+  --radius: 0.625rem;
+  --background: #f1f4f7;
+  --foreground: #0b141a;
+  --card: #ffffff;
+  --card-foreground: #0b141a;
+  --popover: #ffffff;
+  --popover-foreground: #0b141a;
+  --primary: #004b88;
+  --primary-foreground: #ffffff;
+  --secondary: #eef3f5;
+  --secondary-foreground: #0b141a;
+  --muted: #eef3f5;
+  --muted-foreground: #6b7c86;
+  --accent: #e6fbf8;
+  --accent-foreground: #006d63;
+  --destructive: #dc2626;
+  --border: #dde6ea;
+  --input: #dde6ea;
+  --ring: #14b3ed;
+
+  --brand: #00d5bf;
+  --p1: #d92d20;
+  --p1-bg: #fef3f2;
+  --p2: #c4570a;
+  --p2-bg: #fff6e5;
+  --p3: #006788;
+  --p3-bg: #e7f6fd;
+  --success: #067647;
+  --success-bg: #ecfdf3;
+  --warning: #c4570a;
+  --warning-bg: #fff6e5;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-size: 15px;
+    line-height: 1.6;
+    letter-spacing: 0;
+  }
+  h1, h2, h3 {
+    @apply font-heading;
+    font-weight: 500;
+    line-height: 1.35;
+  }
+  .num {
+    font-family: var(--font-num);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Latin values (emails, codes, URLs) inside Arabic text */
+  .ltr {
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+}
+
+/* Leaflet sits inside an RTL page: keep its own controls left to right. */
+.leaflet-container {
+  font-family: var(--font-sans);
+  direction: ltr;
+}
+.leaflet-container .leaflet-popup-content {
+  direction: rtl;
+  font-family: var(--font-sans);
+}
+.nidaa-pin {
+  background: transparent;
+  border: 0;
+}
