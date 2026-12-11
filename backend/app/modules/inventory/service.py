@@ -79,13 +79,26 @@ def update_inventory(
     db: Session, item_id: int, payload: InventoryUpdateIn, user: User
 ) -> dict:
     item = _require_item_for_write(db, item_id, user, "edit")
+    if payload.category is not None:
+        item.category = payload.category
+    if payload.item_name is not None:
+        item.item_name = payload.item_name.strip()
     if payload.quantity is not None:
         item.quantity = payload.quantity
     if payload.expiry_date is not None:
         item.expiry_date = payload.expiry_date
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Inventory batch with this item name and expiry date already exists",
+        ) from exc
     return {
         "id": item.id,
+        "category": item.category,
+        "item_name": item.item_name,
         "quantity": item.quantity,
         "expiry_date": item.expiry_date.isoformat(),
     }

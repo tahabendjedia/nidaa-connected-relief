@@ -156,6 +156,14 @@ def list_requests(db: Session, user: User) -> list[dict]:
     return [serialize_request(r, db, include_matches=include_matches) for r in rows]
 
 
+def get_request(db: Session, message_id: str, user: User) -> dict:
+    req = repository.get_by_message_id(db, message_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+    include_matches = user.role in ("ADMIN", "COORDINATOR")
+    return serialize_request(req, db, include_matches=include_matches)
+
+
 def list_my_tasks(db: Session, user: User) -> list[dict]:
     rows = repository.list_assigned_to_user(db, user.id)
     return [serialize_request(r, db, include_matches=False) for r in rows]

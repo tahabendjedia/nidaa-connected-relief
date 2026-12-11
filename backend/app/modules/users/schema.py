@@ -23,6 +23,18 @@ class UserCreateIn(BaseModel):
     verified: bool = True
 
 
+class UserUpdateIn(BaseModel):
+    email: str | None = Field(None, min_length=3, max_length=160)
+    full_name: str | None = Field(None, min_length=2, max_length=120)
+    password: str | None = Field(None, min_length=6, max_length=128)
+    role: UserRole | None = None
+    skill: UserSkill | None = None
+    association_id: int | None = None
+    lat: float | None = None
+    lon: float | None = None
+    verified: bool | None = None
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
