@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import time
+
 from nacl.exceptions import CryptoError
 from nacl.public import PrivateKey, SealedBox
 from nacl.signing import SigningKey
@@ -16,12 +17,29 @@ def _b64e(raw: bytes) -> str:
     return base64.b64encode(raw).decode("utf-8")
 
 
+def _resolve_key(explicit_b64: str | None, env_var: str, settings_attr: str) -> str:
+    if explicit_b64:
+        return explicit_b64
+    if env_val := os.environ.get(env_var):
+        return env_val
+
+    from app.core.config import settings
+
+    if settings_val := getattr(settings, settings_attr, ""):
+        return settings_val
+    raise KeyError(env_var)
+
+
 def open_envelope(envelope: dict, box_private_key_b64: str | None = None) -> dict:
     """
     Decrypts an incoming compact SOS envelope and verifies that
     unencrypted routing headers (id, p, exp) were not altered by any relay.
     """
-    sk_b64 = box_private_key_b64 or os.environ["PLATFORM_BOX_PRIVATE_KEY_B64"]
+    sk_b64 = _resolve_key(
+        box_private_key_b64,
+        "PLATFORM_BOX_PRIVATE_KEY_B64",
+        "platform_box_private_key_b64",
+    )
     sk = PrivateKey(_b64d(sk_b64))
 
     try:
@@ -47,7 +65,11 @@ def sign_receipt(
     sign_private_key_b64: str | None = None,
 ) -> dict:
     """Signs a compact, zero-PII receipt that travels back through the mesh."""
-    sk_b64 = sign_private_key_b64 or os.environ["PLATFORM_SIGN_PRIVATE_KEY_B64"]
+    sk_b64 = _resolve_key(
+        sign_private_key_b64,
+        "PLATFORM_SIGN_PRIVATE_KEY_B64",
+        "platform_sign_private_key_b64",
+    )
     sk = SigningKey(_b64d(sk_b64))
     signed_at = int(time.time())
 
