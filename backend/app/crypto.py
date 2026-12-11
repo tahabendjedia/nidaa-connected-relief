@@ -1,0 +1,67 @@
+import base64
+import hashlib
+import json
+import os
+import time
+from nacl.exceptions import CryptoError
+from nacl.public import PrivateKey, SealedBox
+from nacl.signing import SigningKey
+
+
+def _b64d(value: str) -> bytes:
+    return base64.b64decode(value.encode("utf-8"))
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.b64encode(raw).decode("utf-8")
+
+
+def open_envelope(envelope: dict, box_private_key_b64: str | None = None) -> dict:
+    """
+    Decrypts an incoming compact SOS envelope and verifies that
+    unencrypted routing headers (id, p, exp) were not altered by any relay.
+    """
+    sk_b64 = box_private_key_b64 or os.environ["PLATFORM_BOX_PRIVATE_KEY_B64"]
+    sk = PrivateKey(_b64d(sk_b64))
+
+    try:
+        plaintext = SealedBox(sk).decrypt(_b64d(envelope["b"]))
+        body = json.loads(plaintext.decode("utf-8"))
+    except (CryptoError, KeyError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("Invalid or unreadable sealed envelope") from exc
+
+    # Cross-check immutable header fields against the authenticated sealed body
+    if (
+        body.get("id") != envelope.get("id")
+        or body.get("p") != envelope.get("p")
+        or body.get("exp") != envelope.get("exp")
+    ):
+        raise ValueError("Header tampering detected")
+
+    return body
+
+
+def sign_receipt(
+    message_id: str,
+    status: str,
+    sign_private_key_b64: str | None = None,
+) -> dict:
+    """Signs a compact, zero-PII receipt that travels back through the mesh."""
+    sk_b64 = sign_private_key_b64 or os.environ["PLATFORM_SIGN_PRIVATE_KEY_B64"]
+    sk = SigningKey(_b64d(sk_b64))
+    signed_at = int(time.time())
+
+    payload = f"{message_id}|{status}|{signed_at}".encode("utf-8")
+    sig_b64 = _b64e(sk.sign(payload).signature)
+
+    return {
+        "k": "RCPT",
+        "id": message_id,
+        "st": status,  # RECEIVED | ASSIGNED | DELIVERED
+        "ts": signed_at,
+        "sig": sig_b64,
+    }
+
+
+def hash_household_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
