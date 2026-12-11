@@ -1,0 +1,580 @@
+import asyncio
+import base64
+import json
+import os
+import unittest
+from datetime import date, timedelta
+from unittest.mock import patch
+
+from nacl.public import PrivateKey, SealedBox
+from nacl.signing import SigningKey
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import app.db.models
+from app.core.auth import hash_password
+from app.core.config import settings
+from app.db.base import Base
+from app.db.session import get_db
+from app.main import app
+from app.modules.associations.model import Association
+from app.modules.inventory.model import InventoryItem
+from app.modules.users.model import User
+
+
+async def _asgi_request(
+    method: str,
+    path: str,
+    *,
+    body: dict | None = None,
+    token: str | None = None,
+    query: str = "",
+) -> tuple[int, dict | list | None]:
+    raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+    headers = [(b"host", b"testserver")]
+    if body is not None:
+        headers.append((b"content-type", b"application/json"))
+        headers.append((b"content-length", str(len(raw_body)).encode("ascii")))
+    if token:
+        headers.append((b"authorization", f"Bearer {token}".encode("ascii")))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method.upper(),
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": query.encode("ascii"),
+        "headers": headers,
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    sent = False
+    status_code = 500
+    chunks: list[bytes] = []
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": raw_body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = message["status"]
+        elif message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+
+    await app(scope, receive, send)
+    payload = b"".join(chunks)
+    if not payload:
+        return status_code, None
+    return status_code, json.loads(payload.decode("utf-8"))
+
+
+def request(
+    method: str,
+    path: str,
+    *,
+    body: dict | None = None,
+    token: str | None = None,
+    query: str = "",
+) -> tuple[int, dict | list | None]:
+    return asyncio.run(
+        _asgi_request(method, path, body=body, token=token, query=query)
+    )
+
+
+class BackendIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def _fk_on(dbapi_conn, _):
+            dbapi_conn.execute("PRAGMA foreign_keys=ON")
+
+        Base.metadata.create_all(self.engine)
+        self.Session = sessionmaker(bind=self.engine, autoflush=False, autocommit=False)
+
+        def _override_db():
+            db = self.Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = _override_db
+
+        self.box_sk = PrivateKey.generate()
+        self.box_pk = self.box_sk.public_key
+        self.sign_sk = SigningKey.generate()
+
+        self.env_patch = patch.dict(
+            os.environ,
+            {
+                "JWT_SECRET": "test-jwt-secret-key-at-least-32-bytes-long",
+                "PLATFORM_BOX_PRIVATE_KEY_B64": base64.b64encode(
+                    bytes(self.box_sk)
+                ).decode("utf-8"),
+                "PLATFORM_SIGN_PRIVATE_KEY_B64": base64.b64encode(
+                    bytes(self.sign_sk)
+                ).decode("utf-8"),
+            },
+        )
+        self.env_patch.start()
+        self.orig_jwt_secret = settings.jwt_secret
+        settings.jwt_secret = "test-jwt-secret-key-at-least-32-bytes-long"
+
+        with self.Session() as db:
+            assoc1 = Association(
+                name="Red Crescent Algiers",
+                wilaya="Algiers",
+                lat=36.75,
+                lon=3.05,
+                verified=True,
+            )
+            assoc2 = Association(
+                name="Relief Blida",
+                wilaya="Blida",
+                lat=36.47,
+                lon=2.83,
+                verified=True,
+            )
+            db.add_all([assoc1, assoc2])
+            db.flush()
+
+            admin = User(
+                email="admin@nidaa.dz",
+                full_name="Admin User",
+                password_hash=hash_password("adminpass123"),
+                role="ADMIN",
+                skill="GENERAL",
+                verified=True,
+            )
+            coord = User(
+                email="coord@nidaa.dz",
+                full_name="Coordinator User",
+                password_hash=hash_password("coordpass123"),
+                role="COORDINATOR",
+                skill="GENERAL",
+                verified=True,
+            )
+            assoc_user = User(
+                email="assoc@nidaa.dz",
+                full_name="Assoc Manager",
+                password_hash=hash_password("assocpass123"),
+                role="ASSOCIATION",
+                skill="LOGISTICS",
+                association_id=assoc1.id,
+                verified=True,
+            )
+            db.add_all([admin, coord, assoc_user])
+            db.commit()
+            self.assoc1_id = assoc1.id
+            self.assoc2_id = assoc2.id
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        settings.jwt_secret = self.orig_jwt_secret
+        self.env_patch.stop()
+        self.engine.dispose()
+
+    def _login(self, email: str, password: str) -> str:
+        code, data = request(
+            "POST",
+            "/api/v1/auth/login",
+            body={"email": email, "password": password},
+        )
+        self.assertEqual(code, 200, data)
+        return data["access_token"]
+
+    def _seal_envelope(self, msg_id: str, body: dict, hops: int = 1) -> dict:
+        plaintext = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        sealed = base64.b64encode(SealedBox(self.box_pk).encrypt(plaintext)).decode(
+            "utf-8"
+        )
+        return {
+            "v": 1,
+            "id": msg_id,
+            "k": "SOS",
+            "p": body["p"],
+            "exp": body["exp"],
+            "h": hops,
+            "b": sealed,
+        }
+
+    def test_auth_and_users_flow(self):
+        # Missing token returns 401
+        code, _ = request("GET", "/api/v1/auth/me")
+        self.assertEqual(code, 401)
+
+        # Bad credentials return 401
+        code, _ = request(
+            "POST",
+            "/api/v1/auth/login",
+            body={"email": "admin@nidaa.dz", "password": "wrong"},
+        )
+        self.assertEqual(code, 401)
+
+        admin_tok = self._login("admin@nidaa.dz", "adminpass123")
+        coord_tok = self._login("coord@nidaa.dz", "coordpass123")
+
+        code, me = request("GET", "/api/v1/auth/me", token=admin_tok)
+        self.assertEqual(code, 200)
+        self.assertEqual(me["email"], "admin@nidaa.dz")
+        self.assertNotIn("password_hash", me)
+
+        # Coordinator cannot create users (403)
+        code, _ = request(
+            "POST",
+            "/api/v1/users",
+            token=coord_tok,
+            body={
+                "email": "vol@nidaa.dz",
+                "full_name": "Vol One",
+                "password": "volpassword",
+                "role": "VOLUNTEER",
+            },
+        )
+        self.assertEqual(code, 403)
+
+        # Invalid association_id returns 404
+        code, _ = request(
+            "POST",
+            "/api/v1/users",
+            token=admin_tok,
+            body={
+                "email": "vol@nidaa.dz",
+                "full_name": "Vol One",
+                "password": "volpassword",
+                "role": "VOLUNTEER",
+                "association_id": 9999,
+            },
+        )
+        self.assertEqual(code, 404)
+
+        # Admin creates volunteer
+        code, vol = request(
+            "POST",
+            "/api/v1/users",
+            token=admin_tok,
+            body={
+                "email": "vol@nidaa.dz",
+                "full_name": "Dr. Sara",
+                "password": "volpassword",
+                "role": "VOLUNTEER",
+                "skill": "MEDICAL",
+                "association_id": self.assoc1_id,
+                "lat": 36.72,
+                "lon": 3.17,
+                "verified": True,
+            },
+        )
+        self.assertEqual(code, 201, vol)
+        self.assertEqual(vol["role"], "VOLUNTEER")
+
+        # Duplicate email returns 409
+        code, _ = request(
+            "POST",
+            "/api/v1/users",
+            token=admin_tok,
+            body={
+                "email": "VOL@nidaa.dz",
+                "full_name": "Dup",
+                "password": "volpassword",
+                "role": "VOLUNTEER",
+            },
+        )
+        self.assertEqual(code, 409)
+
+        # Coordinator lists volunteers
+        code, vols = request(
+            "GET", "/api/v1/users", token=coord_tok, query="role=VOLUNTEER"
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(vols), 1)
+        self.assertEqual(vols[0]["email"], "vol@nidaa.dz")
+
+        # Admin edits user (verify, skill, association_id=None) and non-admin gets 403
+        code, _ = request(
+            "PATCH",
+            f"/api/v1/users/{vol['id']}",
+            token=coord_tok,
+            body={"verified": False},
+        )
+        self.assertEqual(code, 403)
+
+        code, updated_vol = request(
+            "PATCH",
+            f"/api/v1/users/{vol['id']}",
+            token=admin_tok,
+            body={"verified": False, "skill": "LOGISTICS", "association_id": None},
+        )
+        self.assertEqual(code, 200, updated_vol)
+        self.assertFalse(updated_vol["verified"])
+        self.assertEqual(updated_vol["skill"], "LOGISTICS")
+        self.assertIsNone(updated_vol["association_id"])
+
+        # Admin deletes user -> 204, missing -> 404
+        code, _ = request("DELETE", f"/api/v1/users/{vol['id']}", token=admin_tok)
+        self.assertEqual(code, 204)
+        code, _ = request("DELETE", f"/api/v1/users/{vol['id']}", token=admin_tok)
+        self.assertEqual(code, 404)
+
+        # Admin creates, updates, and deletes an unlinked association; linked assoc -> 409
+        code, temp_assoc = request(
+            "POST",
+            "/api/v1/associations",
+            token=admin_tok,
+            body={"name": "Temp NGO", "wilaya": "Oran", "lat": 35.7, "lon": -0.6},
+        )
+        self.assertEqual(code, 201, temp_assoc)
+        code, patched_assoc = request(
+            "PATCH",
+            f"/api/v1/associations/{temp_assoc['id']}",
+            token=admin_tok,
+            body={"name": "Oran Aid", "verified": False},
+        )
+        self.assertEqual(code, 200, patched_assoc)
+        self.assertEqual(patched_assoc["name"], "Oran Aid")
+        self.assertFalse(patched_assoc["verified"])
+
+        code, _ = request(
+            "DELETE", f"/api/v1/associations/{self.assoc1_id}", token=admin_tok
+        )
+        self.assertEqual(code, 409)
+        code, _ = request(
+            "DELETE", f"/api/v1/associations/{temp_assoc['id']}", token=admin_tok
+        )
+        self.assertEqual(code, 204)
+
+    def test_sos_sync_assign_aid_fefo_and_stats(self):
+        admin_tok = self._login("admin@nidaa.dz", "adminpass123")
+        coord_tok = self._login("coord@nidaa.dz", "coordpass123")
+        assoc_tok = self._login("assoc@nidaa.dz", "assocpass123")
+
+        # Create a verified volunteer for matching & assignment
+        code, vol = request(
+            "POST",
+            "/api/v1/users",
+            token=admin_tok,
+            body={
+                "email": "medvol@nidaa.dz",
+                "full_name": "Medic Karim",
+                "password": "volpassword",
+                "role": "VOLUNTEER",
+                "skill": "MEDICAL",
+                "association_id": self.assoc1_id,
+                "lat": 36.715,
+                "lon": 3.18,
+                "verified": True,
+            },
+        )
+        self.assertEqual(code, 201)
+
+        # Create two MED inventory batches for FEFO deduction (5 + 5 = 10)
+        today = date.today()
+        batch_ids = []
+        for idx, (days, qty) in enumerate([(10, 5), (60, 5)], start=1):
+            code, created_item = request(
+                "POST",
+                "/api/v1/inventory",
+                token=assoc_tok,
+                body={
+                    "category": "MED",
+                    "item_name": f"Insulin Batch {idx}",
+                    "quantity": qty,
+                    "expiry_date": (today + timedelta(days=days)).isoformat(),
+                },
+            )
+            self.assertEqual(code, 201)
+            batch_ids.append(created_item["id"])
+
+        # PATCH /inventory/{id} supports editing category and item_name
+        code, patched_inv = request(
+            "PATCH",
+            f"/api/v1/inventory/{batch_ids[0]}",
+            token=assoc_tok,
+            body={"category": "WAT", "item_name": "Temporary Rename"},
+        )
+        self.assertEqual(code, 200, patched_inv)
+        self.assertEqual(patched_inv["category"], "WAT")
+        self.assertEqual(patched_inv["item_name"], "Temporary Rename")
+        code, restored_inv = request(
+            "PATCH",
+            f"/api/v1/inventory/{batch_ids[0]}",
+            token=assoc_tok,
+            body={"category": "MED", "item_name": "Insulin Batch 1"},
+        )
+        self.assertEqual(code, 200, restored_inv)
+
+        # Sync 1 valid envelope + 1 malformed body envelope
+        msg_id = "550e8400e29b41d4a716446655440000"
+        bad_id = "660e8400e29b41d4a716446655440000"
+        hh_token = "hh_secret_token_001"
+        good_env = self._seal_envelope(
+            msg_id,
+            {
+                "id": msg_id,
+                "p": 1,
+                "exp": 1797113400,
+                "cat": "MED",
+                "sev": 3,
+                "lat": 36.71312,
+                "lon": 3.17934,
+                "acc": 12,
+                "age": 4,
+                "n": 4,
+                "cnd": "TRAPPED",
+                "nt": "Diabetic, needs",
+                "hh": hh_token,
+            },
+            hops=2,
+        )
+        bad_env = self._seal_envelope(
+            bad_id,
+            {
+                "id": bad_id,
+                "p": 1,
+                "exp": 1797113400,
+                "lat": 36.7,
+                "lon": 3.1,
+                "n": "not-an-int",
+            },
+        )
+        code, sync_res = request(
+            "POST",
+            "/api/v1/mesh/sync",
+            body={"envelopes": [good_env, bad_env], "since": 0},
+        )
+        self.assertEqual(code, 200, sync_res)
+        self.assertEqual(sync_res["accepted_ids"], [msg_id])
+        self.assertEqual(len(sync_res["rejected"]), 1)
+        self.assertEqual(sync_res["rejected"][0]["id"], bad_id)
+        self.assertEqual(sync_res["receipts"][0]["st"], "RECEIVED")
+
+        # Coordinator lists requests with matches and fetches single request
+        code, reqs = request("GET", "/api/v1/requests", token=coord_tok)
+        self.assertEqual(code, 200)
+        self.assertEqual(len(reqs), 1)
+        self.assertEqual(reqs[0]["suggested_volunteers"][0]["id"], vol["id"])
+
+        code, single_coord = request(
+            "GET", f"/api/v1/requests/{msg_id}", token=coord_tok
+        )
+        self.assertEqual(code, 200, single_coord)
+        self.assertEqual(single_coord["message_id"], msg_id)
+        self.assertIn("suggested_volunteers", single_coord)
+
+        code, single_assoc = request(
+            "GET", f"/api/v1/requests/{msg_id}", token=assoc_tok
+        )
+        self.assertEqual(code, 200, single_assoc)
+        self.assertNotIn("suggested_volunteers", single_assoc)
+
+        code, _ = request("GET", "/api/v1/requests/missing-id", token=coord_tok)
+        self.assertEqual(code, 404)
+
+        # Empty assign -> 400; invalid association -> 404; valid -> 200
+        code, _ = request(
+            "PATCH", f"/api/v1/requests/{msg_id}/assign", token=coord_tok, body={}
+        )
+        self.assertEqual(code, 400)
+        code, _ = request(
+            "PATCH",
+            f"/api/v1/requests/{msg_id}/assign",
+            token=coord_tok,
+            body={"assigned_association_id": 9999},
+        )
+        self.assertEqual(code, 404)
+        code, assigned = request(
+            "PATCH",
+            f"/api/v1/requests/{msg_id}/assign",
+            token=coord_tok,
+            body={"assigned_user_id": vol["id"]},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(assigned["receipt"]["st"], "ASSIGNED")
+
+        # Invalid request_id in deliver_aid returns 404 (not 500)
+        code, _ = request(
+            "POST",
+            "/api/v1/aid/deliver",
+            token=assoc_tok,
+            body={
+                "hh_token": hh_token,
+                "category": "MED",
+                "quantity": 1,
+                "request_id": "nonexistent-request-id",
+            },
+        )
+        self.assertEqual(code, 404)
+
+        # Deliver 7 units across the two 5-unit batches (FEFO)
+        code, delivered = request(
+            "POST",
+            "/api/v1/aid/deliver",
+            token=assoc_tok,
+            body={
+                "hh_token": hh_token,
+                "category": "MED",
+                "quantity": 7,
+                "request_id": msg_id,
+            },
+        )
+        self.assertEqual(code, 200, delivered)
+        self.assertEqual(delivered["receipt"]["st"], "DELIVERED")
+
+        with self.Session() as db:
+            batches = (
+                db.query(InventoryItem)
+                .order_by(InventoryItem.expiry_date.asc())
+                .all()
+            )
+            self.assertEqual([b.quantity for b in batches], [0, 3])
+
+        # Duplicate aid within 7d returns 409 and increments duplicate_blocks
+        code, dup = request(
+            "POST",
+            "/api/v1/aid/deliver",
+            token=assoc_tok,
+            body={"hh_token": hh_token, "category": "MED", "quantity": 1},
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(dup["detail"]["code"], "DUPLICATE_AID_7D")
+
+        # QR lookup & StatsOut
+        code, qr = request(
+            "GET", f"/api/v1/households/qr/{hh_token}", token=assoc_tok
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(qr["members_count"], 4)
+        self.assertEqual(len(qr["recent_7d_aid"]), 1)
+
+        code, stats = request("GET", "/api/v1/stats", token=coord_tok)
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            stats,
+            {
+                "open_sos": 0,
+                "offline_relayed": 1,
+                "avg_hops": 2.0,
+                "families_served": 1,
+                "duplicates_blocked": 1,
+                "expiring_stock": 0,
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

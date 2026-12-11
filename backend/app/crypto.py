@@ -25,13 +25,30 @@ def _b64e(raw: bytes) -> str:
     return base64.b64encode(raw).decode("utf-8")
 
 
+def _resolve_key(explicit_b64: str | None, env_var: str, settings_attr: str) -> str:
+    if explicit_b64:
+        return explicit_b64
+    if env_val := os.environ.get(env_var):
+        return env_val
+
+    from app.core.config import settings
+
+    if settings_val := getattr(settings, settings_attr, ""):
+        return settings_val
+    raise KeyError(env_var)
+
+
 def open_envelope(envelope: dict, box_private_key_b64: str | None = None) -> dict:
     """
     Opens an SOS envelope's sealed_body and checks that the readable header
     fields (message_id, priority, expiry) match the sealed copy, so no relay
     can change them. Raises ValueError if the envelope cannot be opened or was altered.
     """
-    sk_b64 = box_private_key_b64 or os.environ["PLATFORM_BOX_PRIVATE_KEY_B64"]
+    sk_b64 = _resolve_key(
+        box_private_key_b64,
+        "PLATFORM_BOX_PRIVATE_KEY_B64",
+        "platform_box_private_key_b64",
+    )
     sk = PrivateKey(_b64d(sk_b64))
 
     try:
@@ -60,11 +77,15 @@ def sign_receipt(
     status: str,
     sign_private_key_b64: str | None = None,
 ) -> dict:
-    """Signs a receipt with no personal data; it travels back through the mesh."""
+    """Signs a compact, zero-PII receipt that travels back through the mesh."""
     if status not in RECEIPT_STATUSES:
         raise ValueError(f"Unknown receipt status: {status}")
 
-    sk_b64 = sign_private_key_b64 or os.environ["PLATFORM_SIGN_PRIVATE_KEY_B64"]
+    sk_b64 = _resolve_key(
+        sign_private_key_b64,
+        "PLATFORM_SIGN_PRIVATE_KEY_B64",
+        "platform_sign_private_key_b64",
+    )
     sk = SigningKey(_b64d(sk_b64))
     signed_at = int(time.time())
 
