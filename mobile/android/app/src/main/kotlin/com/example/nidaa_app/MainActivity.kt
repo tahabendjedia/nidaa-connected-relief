@@ -50,11 +50,23 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "startP2p" -> {
-                        p2pManager.startP2p()
+                        val label = call.argument<String>("label")
+                        p2pManager.startP2p(label)
                         result.success(null)
                     }
                     "stopP2p" -> {
                         p2pManager.stopP2p()
+                        result.success(null)
+                    }
+                    "setLocalLabel" -> {
+                        p2pManager.setLocalLabel(call.argument<String>("label"))
+                        result.success(null)
+                    }
+                    "disconnectPeer" -> {
+                        val peerId = call.argument<String>("peerId")
+                        if (!peerId.isNullOrEmpty()) {
+                            p2pManager.disconnectPeer(peerId)
+                        }
                         result.success(null)
                     }
                     "sendFrame" -> {
@@ -69,9 +81,6 @@ class MainActivity : FlutterActivity() {
                     }
                     "isWifiConnected" -> {
                         result.success(p2pManager.isWifiConnected())
-                    }
-                    "getAppDataDir" -> {
-                        result.success(filesDir.absolutePath)
                     }
                     else -> result.notImplemented()
                 }

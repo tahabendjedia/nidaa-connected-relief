@@ -1,227 +1,277 @@
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:typed_data';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sodium/sodium.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:nidaa_app/crypto/nidaa_crypto.dart';
-import 'package:nidaa_app/p2p/message_store.dart';
-import 'package:nidaa_app/p2p/p2p_link_cipher.dart';
-import 'package:nidaa_app/p2p/p2p_mesh_service.dart';
-import 'package:nidaa_app/p2p/p2p_transport.dart';
-import 'package:nidaa_app/sync/wifi_sync_service.dart';
+import 'package:nidaa_app/data/mesh_db.dart';
+import 'package:nidaa_app/mesh/bluetooth_p2p_controller.dart';
+import 'package:nidaa_app/mesh/gateway_sync.dart';
+import 'package:nidaa_app/mesh/mesh_sync_engine.dart';
+
+Future<MeshDb> _openMemoryDb(int Function() clock) async {
+  final rawDb = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+  final meshDb = MeshDb(nowEpochSeconds: clock);
+  await meshDb.init(testDb: rawDb);
+  return meshDb;
+}
 
 void main() {
   late Sodium sodium;
+  late NidaaCrypto crypto;
 
   setUpAll(() async {
+    sqfliteFfiInit();
     sodium = await SodiumInit.init(
       () => DynamicLibrary.open('/usr/lib/x86_64-linux-gnu/libsodium.so.23'),
     );
+    crypto = NidaaCrypto(sodium);
   });
 
-  test('NidaaCrypto seals and decrypts Blueprint plaintext JSON', () {
-    final serverBoxKeys = sodium.crypto.box.keyPair();
-    final crypto = NidaaCrypto(sodium);
-
-    final body = {
-      'cat': 'MEDICAL',
-      'lat': 36.71312,
-      'lon': 3.17934,
-      'acc': 12.5,
-      'people': 4,
-      'note': 'Elderly diabetic, insulin needed',
-    };
-    final sealed = sodium.crypto.box.seal(
-      message: Uint8List.fromList(utf8.encode(jsonEncode(body))),
-      publicKey: serverBoxKeys.publicKey,
+  test('DemoRole.allowPeerName enforces A <-> B <-> C route lock', () async {
+    final db = await _openMemoryDb(() => 1796974000);
+    final engine = MeshSyncEngine(
+      db: db,
+      crypto: crypto,
+      sendWire: (_) async {},
+      demoRole: DemoRole.phoneA,
     );
-    final envelope = {
-      'packet_id': '550e8400-e29b-41d4-a716-446655440000',
-      'priority': 1,
-      'ttl': 5,
-      'hops': 1,
-      'created_at': 1796940600,
-      'sealed_payload': base64Encode(sealed),
-    };
 
-    final decrypted = crypto.decryptSealedEnvelope(
-      envelope,
-      publicKey: serverBoxKeys.publicKey,
-      secretKey: serverBoxKeys.secretKey,
-    );
-    expect(decrypted['cat'], equals('MEDICAL'));
-    expect(decrypted['people'], equals(4));
-    expect(decrypted['acc'], equals(12.5));
-    expect(decrypted['note'], equals('Elderly diabetic, insulin needed'));
+    expect(engine.allowPeerName('NIDAA_B'), isTrue);
+    expect(engine.allowPeerName('NIDAA_C'), isFalse);
 
-    serverBoxKeys.secretKey.dispose();
+    engine.demoRole = DemoRole.phoneB;
+    expect(engine.allowPeerName('NIDAA_A'), isTrue);
+    expect(engine.allowPeerName('NIDAA_C'), isTrue);
+
+    engine.demoRole = DemoRole.phoneC;
+    expect(engine.allowPeerName('NIDAA_B'), isTrue);
+    expect(engine.allowPeerName('NIDAA_A'), isFalse);
+
+    await db.close();
   });
 
-  test('P2pLinkSession encrypts frames, rejects tampering and replays', () {
-    final alice = P2pLinkSession(sodium);
-    final bob = P2pLinkSession(sodium);
+  test('End-to-end 3-phone store-and-forward, GatewaySync & auto-erasure', () async {
+    const now = 1796974000;
+    final dbA = await _openMemoryDb(() => now);
+    final dbB = await _openMemoryDb(() => now);
+    final dbC = await _openMemoryDb(() => now);
 
-    alice.completeHandshake(bob.buildHelloPacket());
-    bob.completeHandshake(alice.buildHelloPacket());
+    late MeshSyncEngine engineA;
+    late MeshSyncEngine engineB;
+    late MeshSyncEngine engineC;
 
-    final msg = Uint8List.fromList(utf8.encode('{"t":"ENV","packet_id":"abc"}'));
-    final wire = alice.encryptFrame(msg);
-
-    // Wire must not expose plaintext JSON
-    expect(utf8.decode(wire, allowMalformed: true).contains('ENV'), isFalse);
-
-    final decrypted = bob.decryptFrame(wire);
-    expect(utf8.decode(decrypted), equals('{"t":"ENV","packet_id":"abc"}'));
-
-    // Replay attack must fail
-    expect(() => bob.decryptFrame(wire), throwsFormatException);
-
-    // Tampered ciphertext must fail Poly1305 authentication
-    final msg2 = Uint8List.fromList(utf8.encode('{"t":"INV"}'));
-    final wire2 = alice.encryptFrame(msg2);
-    wire2[wire2.length - 1] ^= 0xFF;
-    expect(() => bob.decryptFrame(wire2), throwsA(anything));
-
-    alice.dispose();
-    bob.dispose();
-  });
-
-  test('Multi-hop encrypted Bluetooth relay until Wi-Fi sync & verified RCPT propagation', () async {
-    final crypto = NidaaCrypto(sodium);
-    final wireFramesObserved = <Uint8List>[];
-
-    const nowEpoch = 1796974000;
-    int clock() => nowEpoch;
-
-    final storeA = MessageStore(nowEpochSeconds: clock);
-    final storeB = MessageStore(nowEpochSeconds: clock);
-    final storeC = MessageStore(nowEpochSeconds: clock);
-
-    final transportA = InMemoryP2pTransport(
-      'phoneA',
-      onWireSend: (_, _, bytes) => wireFramesObserved.add(bytes),
-    );
-    final transportB = InMemoryP2pTransport(
-      'phoneB',
-      onWireSend: (_, _, bytes) => wireFramesObserved.add(bytes),
-    );
-    final transportC = InMemoryP2pTransport(
-      'phoneC',
-      onWireSend: (_, _, bytes) => wireFramesObserved.add(bytes),
-    );
-
-    final meshA = P2pMeshService(
-      sodium: sodium,
+    String activeLink = 'AB';
+    engineA = MeshSyncEngine(
+      db: dbA,
       crypto: crypto,
-      store: storeA,
-      transport: transportA,
+      sendWire: (txt) async {
+        if (activeLink == 'AB') await engineB.handleIncomingText(txt);
+      },
     );
-    final meshB = P2pMeshService(
-      sodium: sodium,
+    engineB = MeshSyncEngine(
+      db: dbB,
       crypto: crypto,
-      store: storeB,
-      transport: transportB,
+      sendWire: (txt) async {
+        if (activeLink == 'AB') {
+          await engineA.handleIncomingText(txt);
+        } else if (activeLink == 'BC') {
+          await engineC.handleIncomingText(txt);
+        }
+      },
     );
-    final meshC = P2pMeshService(
-      sodium: sodium,
+    engineC = MeshSyncEngine(
+      db: dbC,
       crypto: crypto,
-      store: storeC,
-      transport: transportC,
+      sendWire: (txt) async {
+        if (activeLink == 'BC') await engineB.handleIncomingText(txt);
+      },
     );
 
-    await meshA.start();
-    await meshB.start();
-    await meshC.start();
+    // 1. Phone A creates SOS offline (is_mine=1, h=0)
+    const msgId = '550e8400e29b41d4a716446655440000';
+    final hh = await dbA.getOrCreateHouseholdToken();
+    final sosEnv = crypto.buildSealedEnvelope(
+      messageId: msgId,
+      kind: 'SOS',
+      priority: 1,
+      expiryEpoch: now + 48 * 3600,
+      category: 'MED',
+      severity: 3,
+      lat: 36.71312,
+      lon: 3.17934,
+      accuracyMeters: 12,
+      fixAgeSeconds: 4,
+      peopleCount: 4,
+      condition: 'TRAPPED',
+      note: 'Elderly diabetic',
+      householdToken: hh,
+    );
+    expect(await dbA.saveEnvelope(sosEnv, isMine: true), isTrue);
 
-    const validReceipt = <String, dynamic>{
+    // 2. Hop 1 (A -> B)
+    activeLink = 'AB';
+    await engineB.sendInventory();
+    await engineA.sendInventory();
+
+    final ferryAfterHop1 = await dbB.getFerryCounters();
+    expect(ferryAfterHop1.relayedSos, equals(1));
+    expect(ferryAfterHop1.receipts, equals(0));
+    expect((await dbB.getActiveEnvelopesForWire()).first['h'], equals(1));
+
+    // 3. Hop 2 (B -> C) & GatewaySync on Phone C
+    activeLink = 'BC';
+    await engineC.sendInventory();
+    await engineB.sendInventory();
+
+    expect((await dbC.getFerryCounters()).relayedSos, equals(1));
+    expect((await dbC.getActiveEnvelopesForWire()).first['h'], equals(2));
+
+    const signedAssignedReceipt = <String, dynamic>{
       'k': 'RCPT',
-      'id': '550e8400e29b41d4a716446655440000',
+      'id': msgId,
       'st': 'ASSIGNED',
       'ts': 1796974485,
       'sig':
           'YFTvXAjY3Td8vyNPWe9+bUR1pkji75rnbFWSXGcIf0Fq3I99Qdw5ROBup7JuA2UFTTcmE1n+sUwRohuakJljAg==',
     };
 
-    final uploadedToServer = <Map<String, dynamic>>[];
-    final syncC = WifiSyncService(
+    var p2pLeftBeforeUpload = false;
+    Map<String, dynamic>? sentBody;
+    Uri? sentUri;
+
+    final mockHttp = MockClient((request) async {
+      sentUri = request.url;
+      sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+      return http.Response(
+        jsonEncode({
+          'accepted_ids': [msgId],
+          'rejected': [],
+          'receipts': [signedAssignedReceipt],
+        }),
+        200,
+      );
+    });
+
+    final gatewayC = GatewaySync(
+      db: dbC,
       crypto: crypto,
-      store: storeC,
-      meshService: meshC,
-      customUploader: (envelopes) async {
-        uploadedToServer.addAll(envelopes);
-        return [validReceipt];
+      apiBaseUrl: 'http://192.168.1.42:8000',
+      leaveP2pGroupBeforeUpload: () async {
+        p2pLeftBeforeUpload = true;
       },
+      httpClient: mockHttp,
+      connectivityChecker: () async => true,
     );
 
-    // 1. Phone A creates SOS offline and sends over Bluetooth to Phone B
-    transportA.connectTo(transportB);
-    await pumpEventQueue();
+    final syncRes = await gatewayC.syncWithServer();
+    expect(p2pLeftBeforeUpload, isTrue);
+    expect(sentUri.toString(), equals('http://192.168.1.42:8000/api/v1/mesh/sync'));
+    expect(sentBody?['since'], equals(0));
+    expect((sentBody?['envelopes'] as List).length, equals(1));
+    expect(syncRes.uploaded, equals(1));
+    expect(syncRes.newReceipts, equals(1));
+    expect((await dbC.getFerryCounters()).relayedSos, equals(0));
+    expect(await dbC.getLastSyncTs(), equals(1796974485));
 
-    final sosEnvelope = crypto.buildSealedEnvelope(
-      packetId: '550e8400e29b41d4a716446655440000',
+    // 4. Return & Auto-Erasure (C -> B -> A)
+    activeLink = 'BC';
+    await engineB.sendInventory();
+    final ferryAfterReceipt = await dbB.getFerryCounters();
+    expect(ferryAfterReceipt.relayedSos, equals(0));
+    expect(ferryAfterReceipt.receipts, equals(1));
+
+    activeLink = 'AB';
+    await engineA.sendInventory();
+    final myReqs = await dbA.getMyRequests();
+    expect(myReqs.length, equals(1));
+    expect(myReqs.first['my_status'], equals('ASSIGNED'));
+
+    await dbA.close();
+    await dbB.close();
+    await dbC.close();
+  });
+
+  test('BluetoothP2pController enforces DemoRole and relays frames to MeshSyncEngine', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const methodChannel = MethodChannel('nidaa/p2p');
+    final recordedCalls = <MethodCall>[];
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methodChannel, (call) async {
+      recordedCalls.add(call);
+      if (call.method == 'requestPermissions') return true;
+      return null;
+    });
+
+    const now = 1796974000;
+    final db = await _openMemoryDb(() => now);
+    final bt = BluetoothP2pController();
+    final engine = MeshSyncEngine(
+      db: db,
+      crypto: crypto,
+      sendWire: bt.sendText,
+    );
+    bt.attachEngine(engine);
+    await bt.setRole(DemoRole.phoneA);
+
+    // Phone A blocks NIDAA_C via DemoRole route lock
+    await bt.debugHandleNativeEvent({
+      'type': 'peer_connected',
+      'peerId': 'peer-c',
+      'peerName': 'NIDAA_C',
+    });
+    expect(bt.connectedClientCount, equals(0));
+    expect(
+      recordedCalls.any(
+        (c) => c.method == 'disconnectPeer' && (c.arguments as Map)['peerId'] == 'peer-c',
+      ),
+      isTrue,
+    );
+
+    // Phone A accepts NIDAA_B and sends INV over Bluetooth sendFrame
+    await bt.debugHandleNativeEvent({
+      'type': 'peer_connected',
+      'peerId': 'peer-b',
+      'peerName': 'NIDAA_B',
+    });
+    expect(bt.connectedClientCount, equals(1));
+    expect(
+      recordedCalls.any(
+        (c) => c.method == 'sendFrame' && (c.arguments as Map)['peerId'] == 'peer-b',
+      ),
+      isTrue,
+    );
+
+    // Receiving an SOS frame from NIDAA_B stores it in MeshDb with h=1
+    final env = crypto.buildSealedEnvelope(
+      messageId: '770e8400e29b41d4a716446655440000',
+      kind: 'SOS',
       priority: 1,
-      ttl: 5,
-      hops: 0,
-      createdAt: 1796940600,
-      category: 'MEDICAL',
-      lat: 36.71312,
-      lon: 3.17934,
-      accuracyMeters: 12.5,
-      peopleCount: 4,
-      note: 'Elderly diabetic, insulin needed',
+      expiryEpoch: now + 48 * 3600,
+      category: 'WAT',
+      severity: 3,
+      lat: 36.71,
+      lon: 3.17,
+      accuracyMeters: 10,
+      fixAgeSeconds: 2,
+      peopleCount: 2,
+      condition: 'NONE',
+      note: 'Need water',
+      householdToken: 'hh123',
     );
-    await meshA.enqueueLocalEnvelope(sosEnvelope);
-    await pumpEventQueue();
+    await bt.debugHandleNativeEvent({
+      'type': 'frame',
+      'peerId': 'peer-b',
+      'data': base64Encode(utf8.encode(jsonEncode(env))),
+    });
+    expect((await db.getFerryCounters()).relayedSos, equals(1));
 
-    // Phone B now holds the sealed envelope (hops=1, ttl=4)
-    expect(storeB.pendingEnvelopeIds, contains('550e8400e29b41d4a716446655440000'));
-    expect(storeB.allEnvelopes.first.hops, equals(1));
-    expect(storeB.allEnvelopes.first.ttl, equals(4));
-
-    // Verify all non-HELLO wire frames were encrypted (no plaintext JSON leaked)
-    final nonHelloFrames = wireFramesObserved
-        .where((f) => !P2pLinkSession.isHelloPacket(f))
-        .toList();
-    expect(nonHelloFrames, isNotEmpty);
-    for (final frame in nonHelloFrames) {
-      final text = utf8.decode(frame, allowMalformed: true);
-      expect(text.contains('550e8400e29b41d4a716446655440000'), isFalse);
-      expect(text.contains('sealed_payload'), isFalse);
-    }
-
-    // 2. Phone B moves into range of Phone C and relays over Bluetooth (hops=2, ttl=3)
-    transportB.connectTo(transportC);
-    await pumpEventQueue();
-    expect(storeC.pendingEnvelopeIds, contains('550e8400e29b41d4a716446655440000'));
-    expect(storeC.allEnvelopes.first.hops, equals(2));
-    expect(storeC.allEnvelopes.first.ttl, equals(3));
-
-    // 3. Phone C reaches Wi-Fi -> uploads sealed envelope & gets signed RCPT
-    transportC.setWifiConnected(true);
-    await pumpEventQueue(times: 100);
-
-    expect(uploadedToServer.length, equals(1));
-    expect(uploadedToServer.first['packet_id'], equals('550e8400e29b41d4a716446655440000'));
-
-    // Relay C purged its cached SOS copy after verifying receipt, and propagated
-    // the verified RCPT back through B -> A over Bluetooth!
-    expect(storeC.pendingEnvelopeIds, isEmpty);
-    expect(storeB.pendingEnvelopeIds, isEmpty);
-    expect(storeA.allEnvelopes.first.status, equals('ASSIGNED'));
-    expect(storeA.allEnvelopes.first.isSynced, isTrue);
-
-    // 4. Forged receipt is rejected
-    final forgedReceipt = Map<String, dynamic>.from(validReceipt)
-      ..['st'] = 'CANCELLED';
-    expect(await storeA.applyVerifiedReceipt(forgedReceipt, crypto), isFalse);
-    expect(storeA.allEnvelopes.first.status, equals('ASSIGNED'));
-
-    syncC.dispose();
-    meshA.dispose();
-    meshB.dispose();
-    meshC.dispose();
-    await transportA.dispose();
-    await transportB.dispose();
-    await transportC.dispose();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methodChannel, null);
+    await db.close();
   });
 }
