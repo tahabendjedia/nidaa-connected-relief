@@ -11,6 +11,7 @@ from app.modules.families.router import router as families_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.sos.router import router as sos_router
 from app.modules.stats.router import router as stats_router
+from app.modules.users.router import router as users_router
 
 router = APIRouter()
 
@@ -27,6 +28,7 @@ def health_check(db: DbSession):
     }
 
 
+router.include_router(users_router)
 router.include_router(sos_router)
 router.include_router(families_router)
 router.include_router(aid_router)

@@ -44,6 +44,12 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
             },
         )
 
+    req = None
+    if payload.request_id is not None:
+        req = sos_repository.get_by_message_id(db, payload.request_id)
+        if not req:
+            raise HTTPException(status_code=404, detail="Request not found")
+
     delivery = repository.create_delivery(
         db,
         household_id=hh.id,
@@ -54,20 +60,22 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
         quantity=payload.quantity,
     )
 
-    stock = inventory_repository.find_earliest_available(
+    remaining = payload.quantity
+    for stock in inventory_repository.list_available_for_association(
         db, user.association_id, payload.category, date.today()
-    )
-    if stock:
-        stock.quantity = max(0, stock.quantity - payload.quantity)
+    ):
+        if remaining <= 0:
+            break
+        take = min(stock.quantity, remaining)
+        stock.quantity -= take
+        remaining -= take
 
     receipt_out = None
-    if payload.request_id:
-        req = sos_repository.get_by_message_id(db, payload.request_id)
-        if req:
-            req.status = "DELIVERED"
-            receipt_out = receipt_service.serialize_receipt(
-                receipt_service.ensure_receipt(db, req.message_id, "DELIVERED")
-            )
+    if req:
+        req.status = "DELIVERED"
+        receipt_out = receipt_service.serialize_receipt(
+            receipt_service.ensure_receipt(db, req.message_id, "DELIVERED")
+        )
 
     db.commit()
     db.refresh(delivery)
