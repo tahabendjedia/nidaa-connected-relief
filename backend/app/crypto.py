@@ -13,6 +13,7 @@ from nacl.signing import SigningKey
 
 # Header fields a relay can read but must not change; the sealed body repeats them.
 PROTECTED_HEADER_FIELDS = ("message_id", "priority", "expiry")
+COMPACT_HEADER_FIELDS = ("id", "p", "exp")
 
 RECEIPT_STATUSES = ("RECEIVED", "ASSIGNED", "DELIVERED")
 
@@ -51,8 +52,17 @@ def open_envelope(envelope: dict, box_private_key_b64: str | None = None) -> dic
     )
     sk = PrivateKey(_b64d(sk_b64))
 
+    if "sealed_body" in envelope:
+        ciphertext_b64 = envelope.get("sealed_body")
+        header_fields = PROTECTED_HEADER_FIELDS
+    elif "b" in envelope:
+        ciphertext_b64 = envelope.get("b")
+        header_fields = COMPACT_HEADER_FIELDS
+    else:
+        raise ValueError("Invalid or unreadable sealed envelope")
+
     try:
-        plaintext = SealedBox(sk).decrypt(_b64d(envelope["sealed_body"]))
+        plaintext = SealedBox(sk).decrypt(_b64d(ciphertext_b64))
         body = json.loads(plaintext.decode("utf-8"))
     except (CryptoError, KeyError, TypeError, AttributeError, ValueError, binascii.Error) as exc:
         raise ValueError("Invalid or unreadable sealed envelope") from exc
@@ -60,7 +70,7 @@ def open_envelope(envelope: dict, box_private_key_b64: str | None = None) -> dic
     if not isinstance(body, dict):
         raise ValueError("Invalid or unreadable sealed envelope")
 
-    for field in PROTECTED_HEADER_FIELDS:
+    for field in header_fields:
         if body.get(field) != envelope.get(field):
             raise ValueError("Header tampering detected")
 

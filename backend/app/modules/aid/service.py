@@ -21,7 +21,36 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
         )
 
     t_hash = hash_household_token(payload.hh_token)
-    hh = family_repository.get_or_create_household(db, t_hash, members_count=1)
+
+    req = None
+    if payload.request_id is not None:
+        req = sos_repository.get_by_message_id(db, payload.request_id)
+        if not req:
+            raise HTTPException(status_code=404, detail="Request not found")
+        if req.status == "DELIVERED":
+            raise HTTPException(status_code=400, detail="Request already delivered")
+        if user.role == "VOLUNTEER" and req.assigned_user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Request is not assigned to you",
+            )
+        if (
+            user.role == "ASSOCIATION"
+            and req.assigned_association_id != user.association_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Request is not assigned to your association",
+            )
+        existing_hh = family_repository.get_by_token_hash(db, t_hash)
+        if not existing_hh or req.household_id != existing_hh.id:
+            raise HTTPException(
+                status_code=400,
+                detail="Household does not match the request",
+            )
+        hh = existing_hh
+    else:
+        hh = family_repository.get_or_create_household(db, t_hash, members_count=1)
 
     now = datetime.now(UTC)
     cutoff = now - timedelta(days=7)
@@ -44,11 +73,15 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
             },
         )
 
-    req = None
-    if payload.request_id is not None:
-        req = sos_repository.get_by_message_id(db, payload.request_id)
-        if not req:
-            raise HTTPException(status_code=404, detail="Request not found")
+    available_lots = inventory_repository.list_available_for_association(
+        db, user.association_id, payload.category, date.today()
+    )
+    total_available = sum(stock.quantity for stock in available_lots)
+    if total_available < payload.quantity:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Insufficient stock",
+        )
 
     delivery = repository.create_delivery(
         db,
@@ -61,9 +94,7 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
     )
 
     remaining = payload.quantity
-    for stock in inventory_repository.list_available_for_association(
-        db, user.association_id, payload.category, date.today()
-    ):
+    for stock in available_lots:
         if remaining <= 0:
             break
         take = min(stock.quantity, remaining)
@@ -83,5 +114,6 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
         "delivery_id": delivery.id,
         "household_id": hh.id,
         "category": delivery.category,
+        "remaining_quantity": total_available - payload.quantity,
         "receipt": receipt_out,
     }

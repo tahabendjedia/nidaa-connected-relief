@@ -12,10 +12,10 @@ export const CAN = {
   deliverWithoutStock: USE_MOCK,
   /** Lots without an expiry date, e.g. blankets (backend: expiry_date required). */
   lotWithoutExpiry: USE_MOCK,
-  /** Change a lot's name or category after creation (backend: quantity and expiry only). */
-  editLotDetails: USE_MOCK,
-  /** PATCH / DELETE /users (backend: missing). */
-  editUsers: USE_MOCK,
-  /** PATCH / DELETE /associations (backend: missing). */
-  editAssociations: USE_MOCK,
+  /** Change a lot's name or category after creation (backend: PATCH /inventory/{id} supports category & item_name). */
+  editLotDetails: true,
+  /** PATCH / DELETE /users (backend: enabled). */
+  editUsers: true,
+  /** PATCH / DELETE /associations (backend: enabled). */
+  editAssociations: true,
 }
