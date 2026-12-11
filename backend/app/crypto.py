@@ -1,15 +1,24 @@
+"""Envelope and receipt crypto. Field names follow docs/contracts.md (spec section 6)."""
+
 import base64
+import binascii
 import hashlib
 import json
 import os
 import time
+
 from nacl.exceptions import CryptoError
 from nacl.public import PrivateKey, SealedBox
 from nacl.signing import SigningKey
 
+# Header fields a relay can read but must not change; the sealed body repeats them.
+PROTECTED_HEADER_FIELDS = ("message_id", "priority", "expiry")
+
+RECEIPT_STATUSES = ("RECEIVED", "ASSIGNED", "DELIVERED")
+
 
 def _b64d(value: str) -> bytes:
-    return base64.b64decode(value.encode("utf-8"))
+    return base64.b64decode(value.encode("utf-8"), validate=True)
 
 
 def _b64e(raw: bytes) -> str:
@@ -18,27 +27,32 @@ def _b64e(raw: bytes) -> str:
 
 def open_envelope(envelope: dict, box_private_key_b64: str | None = None) -> dict:
     """
-    Decrypts an incoming compact SOS envelope and verifies that
-    unencrypted routing headers (id, p, exp) were not altered by any relay.
+    Opens an SOS envelope's sealed_body and checks that the readable header
+    fields (message_id, priority, expiry) match the sealed copy, so no relay
+    can change them. Raises ValueError if the envelope cannot be opened or was altered.
     """
     sk_b64 = box_private_key_b64 or os.environ["PLATFORM_BOX_PRIVATE_KEY_B64"]
     sk = PrivateKey(_b64d(sk_b64))
 
     try:
-        plaintext = SealedBox(sk).decrypt(_b64d(envelope["b"]))
+        plaintext = SealedBox(sk).decrypt(_b64d(envelope["sealed_body"]))
         body = json.loads(plaintext.decode("utf-8"))
-    except (CryptoError, KeyError, ValueError, json.JSONDecodeError) as exc:
+    except (CryptoError, KeyError, TypeError, AttributeError, ValueError, binascii.Error) as exc:
         raise ValueError("Invalid or unreadable sealed envelope") from exc
 
-    # Cross-check immutable header fields against the authenticated sealed body
-    if (
-        body.get("id") != envelope.get("id")
-        or body.get("p") != envelope.get("p")
-        or body.get("exp") != envelope.get("exp")
-    ):
-        raise ValueError("Header tampering detected")
+    if not isinstance(body, dict):
+        raise ValueError("Invalid or unreadable sealed envelope")
+
+    for field in PROTECTED_HEADER_FIELDS:
+        if body.get(field) != envelope.get(field):
+            raise ValueError("Header tampering detected")
 
     return body
+
+
+def receipt_payload(message_id: str, status: str, signed_at: int) -> bytes:
+    """Bytes that are signed: message_id|status|signed_at, UTF-8."""
+    return f"{message_id}|{status}|{signed_at}".encode("utf-8")
 
 
 def sign_receipt(
@@ -46,19 +60,20 @@ def sign_receipt(
     status: str,
     sign_private_key_b64: str | None = None,
 ) -> dict:
-    """Signs a compact, zero-PII receipt that travels back through the mesh."""
+    """Signs a receipt with no personal data; it travels back through the mesh."""
+    if status not in RECEIPT_STATUSES:
+        raise ValueError(f"Unknown receipt status: {status}")
+
     sk_b64 = sign_private_key_b64 or os.environ["PLATFORM_SIGN_PRIVATE_KEY_B64"]
     sk = SigningKey(_b64d(sk_b64))
     signed_at = int(time.time())
 
-    payload = f"{message_id}|{status}|{signed_at}".encode("utf-8")
-    sig_b64 = _b64e(sk.sign(payload).signature)
+    sig_b64 = _b64e(sk.sign(receipt_payload(message_id, status, signed_at)).signature)
 
     return {
-        "k": "RCPT",
-        "id": message_id,
-        "st": status,  # RECEIVED | ASSIGNED | DELIVERED
-        "ts": signed_at,
+        "message_id": message_id,
+        "status": status,  # RECEIVED | ASSIGNED | DELIVERED
+        "signed_at": signed_at,
         "sig": sig_b64,
     }
 
