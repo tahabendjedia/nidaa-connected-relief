@@ -1,0 +1,173 @@
+from datetime import date
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from app.core.geo import haversine_km
+from app.crypto import hash_household_token, open_envelope
+from app.modules.families import repository as family_repository
+from app.modules.inventory import repository as inventory_repository
+from app.modules.receipts import service as receipt_service
+from app.modules.sos import repository
+from app.modules.sos.model import Request
+from app.modules.sos.schema import AssignIn, MeshSyncIn
+from app.modules.users.model import User
+
+
+def serialize_request(
+    req: Request, db: Session, include_matches: bool = False
+) -> dict:
+    data = {
+        "message_id": req.message_id,
+        "household_id": req.household_id,
+        "kind": req.kind,
+        "category": req.category,
+        "priority": req.priority,
+        "severity": req.severity,
+        "lat": req.lat,
+        "lon": req.lon,
+        "accuracy": req.accuracy,
+        "fix_age_s": req.fix_age_s,
+        "people_count": req.people_count,
+        "condition": req.condition,
+        "note": req.note,
+        "hops": req.hops,
+        "status": req.status,
+        "assigned_user_id": req.assigned_user_id,
+        "assigned_association_id": req.assigned_association_id,
+        "received_at": req.received_at.isoformat(),
+    }
+    if not include_matches:
+        return data
+
+    needed_skill = "MEDICAL" if req.category == "MED" else "LOGISTICS"
+    volunteers = repository.list_verified_volunteers(db)
+    ranked_vols = sorted(
+        [
+            {
+                "id": v.id,
+                "full_name": v.full_name,
+                "skill": v.skill,
+                "association_id": v.association_id,
+                "skill_match": v.skill == needed_skill,
+                "distance_km": haversine_km(req.lat, req.lon, v.lat, v.lon),
+            }
+            for v in volunteers
+        ],
+        key=lambda x: (not x["skill_match"], x["distance_km"]),
+    )[:3]
+
+    stock_rows = inventory_repository.list_available_for_category(
+        db, req.category, date.today()
+    )
+    ranked_stock = sorted(
+        [
+            {
+                "association_id": a.id,
+                "association_name": a.name,
+                "item_name": item.item_name,
+                "quantity": item.quantity,
+                "distance_km": haversine_km(req.lat, req.lon, a.lat, a.lon),
+            }
+            for item, a in stock_rows
+        ],
+        key=lambda x: x["distance_km"],
+    )[:3]
+
+    data["suggested_volunteers"] = ranked_vols
+    data["suggested_stock"] = ranked_stock
+    return data
+
+
+def mesh_sync(db: Session, payload: MeshSyncIn) -> dict:
+    accepted_ids: list[str] = []
+    rejected: list[dict] = []
+
+    for env in payload.envelopes:
+        try:
+            body = open_envelope(env.model_dump())
+            lat = float(body["lat"])
+            lon = float(body["lon"])
+        except (KeyError, TypeError, ValueError) as err:
+            rejected.append({"id": env.id, "reason": str(err)})
+            continue
+
+        hh_raw = body.get("hh") or body.get("hh_token") or env.id
+        people_raw = body.get("n") if body.get("n") is not None else body.get("people", 1)
+        age_raw = body.get("age") if body.get("age") is not None else body.get("fix_age_s", 0)
+        cond_raw = body.get("cnd") or body.get("cond") or "NEED_HELP"
+        note_raw = body.get("nt") if body.get("nt") is not None else body.get("note", "")
+
+        t_hash = hash_household_token(hh_raw)
+        household = family_repository.get_or_create_household(
+            db, t_hash, members_count=int(people_raw)
+        )
+
+        repository.insert_request_ignore(
+            db,
+            {
+                "message_id": env.id,
+                "household_id": household.id,
+                "kind": env.k,
+                "category": body.get("cat", "MED"),
+                "priority": env.p,
+                "severity": int(body.get("sev", 3)),
+                "lat": lat,
+                "lon": lon,
+                "accuracy": int(body.get("acc", 0)),
+                "fix_age_s": int(age_raw),
+                "people_count": int(people_raw),
+                "condition": str(cond_raw)[:40],
+                "note": str(note_raw)[:200],
+                "hops": env.h,
+            },
+        )
+
+        receipt_service.ensure_receipt(db, env.id, "RECEIVED")
+        accepted_ids.append(env.id)
+
+    db.commit()
+
+    return {
+        "accepted_ids": accepted_ids,
+        "rejected": rejected,
+        "receipts": receipt_service.list_recent_serialized_receipts(
+            db, since=payload.since, limit=200
+        ),
+    }
+
+
+def list_requests(db: Session, user: User) -> list[dict]:
+    rows = repository.list_all_ordered(db)
+    include_matches = user.role in ("ADMIN", "COORDINATOR")
+    return [serialize_request(r, db, include_matches=include_matches) for r in rows]
+
+
+def list_my_tasks(db: Session, user: User) -> list[dict]:
+    rows = repository.list_assigned_to_user(db, user.id)
+    return [serialize_request(r, db, include_matches=False) for r in rows]
+
+
+def assign_request(db: Session, message_id: str, payload: AssignIn) -> dict:
+    req = repository.get_by_message_id(db, message_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    if payload.assigned_user_id is not None:
+        vol = db.get(User, payload.assigned_user_id)
+        if not vol:
+            raise HTTPException(status_code=404, detail="Volunteer not found")
+        req.assigned_user_id = vol.id
+        req.assigned_association_id = (
+            payload.assigned_association_id or vol.association_id
+        )
+    elif payload.assigned_association_id is not None:
+        req.assigned_association_id = payload.assigned_association_id
+
+    req.status = "ASSIGNED"
+    rcpt = receipt_service.ensure_receipt(db, req.message_id, "ASSIGNED")
+    db.commit()
+    return {
+        "request": serialize_request(req, db),
+        "receipt": receipt_service.serialize_receipt(rcpt),
+    }
