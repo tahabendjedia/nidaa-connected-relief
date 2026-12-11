@@ -41,7 +41,11 @@ def serialize_request(
     if not include_matches:
         return data
 
-    needed_skill = "MEDICAL" if req.category == "MED" else "LOGISTICS"
+    needed_skill = (
+        "MEDICAL"
+        if req.category in ("MED", "MEDICAL", "TRAPPED", "TRP")
+        else "LOGISTICS"
+    )
     volunteers = repository.list_verified_volunteers(db)
     ranked_vols = sorted(
         [
@@ -185,6 +189,10 @@ def assign_request(db: Session, message_id: str, payload: AssignIn) -> dict:
         vol = db.get(User, payload.assigned_user_id)
         if not vol:
             raise HTTPException(status_code=404, detail="Volunteer not found")
+        if vol.role != "VOLUNTEER" or not vol.verified:
+            raise HTTPException(
+                status_code=400, detail="User must be a verified volunteer"
+            )
         req.assigned_user_id = vol.id
         if target_assoc_id is None:
             target_assoc_id = vol.association_id

@@ -15,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 import app.db.models
 from app.core.auth import hash_password
 from app.core.config import settings
+from app.crypto import open_envelope
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
@@ -363,6 +364,22 @@ class BackendIntegrationTests(unittest.TestCase):
         coord_tok = self._login("coord@nidaa.dz", "coordpass123")
         assoc_tok = self._login("assoc@nidaa.dz", "assocpass123")
 
+        # Create an unverified volunteer -> assign must return 400
+        code, unverified_vol = request(
+            "POST",
+            "/api/v1/users",
+            token=admin_tok,
+            body={
+                "email": "unverified@nidaa.dz",
+                "full_name": "New Vol",
+                "password": "volpassword",
+                "role": "VOLUNTEER",
+                "association_id": self.assoc1_id,
+                "verified": False,
+            },
+        )
+        self.assertEqual(code, 201, unverified_vol)
+
         # Create a verified volunteer for matching & assignment
         code, vol = request(
             "POST",
@@ -485,9 +502,16 @@ class BackendIntegrationTests(unittest.TestCase):
         code, _ = request("GET", "/api/v1/requests/missing-id", token=coord_tok)
         self.assertEqual(code, 404)
 
-        # Empty assign -> 400; invalid association -> 404; valid -> 200
+        # Empty assign -> 400; unverified volunteer -> 400; invalid association -> 404; valid -> 200
         code, _ = request(
             "PATCH", f"/api/v1/requests/{msg_id}/assign", token=coord_tok, body={}
+        )
+        self.assertEqual(code, 400)
+        code, _ = request(
+            "PATCH",
+            f"/api/v1/requests/{msg_id}/assign",
+            token=coord_tok,
+            body={"assigned_user_id": unverified_vol["id"]},
         )
         self.assertEqual(code, 400)
         code, _ = request(
@@ -520,6 +544,63 @@ class BackendIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(code, 404)
 
+        # Mismatched household for linked request returns 400
+        code, _ = request(
+            "POST",
+            "/api/v1/aid/deliver",
+            token=assoc_tok,
+            body={
+                "hh_token": "wrong_household_token_001",
+                "category": "MED",
+                "quantity": 1,
+                "request_id": msg_id,
+            },
+        )
+        self.assertEqual(code, 400)
+
+        # Different association/unassigned volunteer cannot close linked request (403)
+        code, other_assoc_user = request(
+            "POST",
+            "/api/v1/users",
+            token=admin_tok,
+            body={
+                "email": "assoc2@nidaa.dz",
+                "full_name": "Other Assoc",
+                "password": "assoc2password",
+                "role": "ASSOCIATION",
+                "association_id": self.assoc2_id,
+                "verified": True,
+            },
+        )
+        self.assertEqual(code, 201, other_assoc_user)
+        other_assoc_tok = self._login("assoc2@nidaa.dz", "assoc2password")
+        code, _ = request(
+            "POST",
+            "/api/v1/aid/deliver",
+            token=other_assoc_tok,
+            body={
+                "hh_token": hh_token,
+                "category": "MED",
+                "quantity": 1,
+                "request_id": msg_id,
+            },
+        )
+        self.assertEqual(code, 403)
+
+        # Insufficient stock returns 409
+        code, _ = request(
+            "POST",
+            "/api/v1/aid/deliver",
+            token=assoc_tok,
+            body={
+                "hh_token": hh_token,
+                "category": "MED",
+                "quantity": 50,
+                "request_id": msg_id,
+            },
+        )
+        self.assertEqual(code, 409)
+
         # Deliver 7 units across the two 5-unit batches (FEFO)
         code, delivered = request(
             "POST",
@@ -534,6 +615,22 @@ class BackendIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(code, 200, delivered)
         self.assertEqual(delivered["receipt"]["st"], "DELIVERED")
+        self.assertEqual(delivered["remaining_quantity"], 3)
+
+        # Delivering again for already-delivered request returns 400
+        code, _ = request(
+            "POST",
+            "/api/v1/aid/deliver",
+            token=assoc_tok,
+            body={
+                "hh_token": hh_token,
+                "category": "MED",
+                "quantity": 1,
+                "request_id": msg_id,
+                "force_override": True,
+            },
+        )
+        self.assertEqual(code, 400)
 
         with self.Session() as db:
             batches = (
@@ -574,6 +671,30 @@ class BackendIntegrationTests(unittest.TestCase):
                 "expiring_stock": 0,
             },
         )
+
+    def test_open_envelope_supports_both_compact_and_contract_formats(self):
+        contract_body = {
+            "message_id": "550e8400-e29b-41d4-a716-446655440000",
+            "priority": 1,
+            "expiry": 1797113400,
+            "cat": "MEDICAL",
+            "lat": 36.71312,
+            "lon": 3.17934,
+        }
+        pt = json.dumps(contract_body, separators=(",", ":")).encode("utf-8")
+        sealed = base64.b64encode(SealedBox(self.box_pk).encrypt(pt)).decode("utf-8")
+        contract_env = {
+            "v": 1,
+            "message_id": contract_body["message_id"],
+            "kind": "SOS",
+            "priority": 1,
+            "expiry": 1797113400,
+            "hops": 0,
+            "sealed_body": sealed,
+        }
+        self.assertEqual(open_envelope(contract_env), contract_body)
+        with self.assertRaises(ValueError):
+            open_envelope({**contract_env, "priority": 2})
 
 
 if __name__ == "__main__":

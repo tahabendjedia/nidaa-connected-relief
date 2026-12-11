@@ -17,5 +17,6 @@ sample = json.loads(input("Paste Flutter envelope JSON: "))
 opened = open_envelope(sample)
 print("DECRYPTED OK:", opened)
 
-rcpt = sign_receipt(opened["message_id"], "ASSIGNED")
+msg_id = opened.get("message_id") or opened["id"]
+rcpt = sign_receipt(msg_id, "ASSIGNED")
 print("PASTE RECEIPT BACK INTO FLUTTER:", json.dumps(rcpt))

@@ -31,7 +31,7 @@ def create_association(db: Session, payload: AssociationCreateIn) -> dict:
             status_code=409,
             detail="Association with this name and wilaya already exists",
         ) from exc
-    return {"id": assoc.id, "name": assoc.name, "wilaya": assoc.wilaya}
+    return _serialize_association(assoc)
 
 
 def update_association(

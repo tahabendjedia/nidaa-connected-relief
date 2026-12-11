@@ -13,7 +13,7 @@ def get_by_id(db: Session, association_id: int) -> Association | None:
 
 
 def create(db: Session, payload: AssociationCreateIn) -> Association:
-    assoc = Association(**payload.model_dump(), verified=True)
+    assoc = Association(**payload.model_dump())
     db.add(assoc)
     db.commit()
     db.refresh(assoc)

@@ -7,11 +7,12 @@ from app.modules.receipts.model import Receipt
 
 def ensure_receipt(db: Session, message_id: str, receipt_status: str) -> Receipt:
     rcpt = sign_receipt(message_id, receipt_status)
+    signed_at = rcpt["signed_at"] if "signed_at" in rcpt else rcpt["ts"]
     return repository.upsert_receipt(
         db,
         message_id=message_id,
         receipt_status=receipt_status,
-        signed_at=rcpt["ts"],
+        signed_at=signed_at,
         signature=rcpt["sig"],
     )
 

@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { t } from '@/i18n'
 import { endpoints } from '@/api/endpoints'
+import { USE_MOCK } from '@/api/client'
 import { CAN } from '@/api/capabilities'
 import { useApi } from '@/lib/useApi'
 import { errorText } from '@/lib/errors'
@@ -36,8 +37,8 @@ function AssociationSheet({ assoc, onClose, onSaved }: { assoc: Association | 'n
   }, [assoc])
 
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF(p => ({ ...p, [k]: v }))
-  // The backend on main requires coordinates for a new association.
-  const needsLocation = !CAN.editAssociations
+  // The backend requires non-null coordinates for associations.
+  const needsLocation = !USE_MOCK || !CAN.editAssociations
   const valid = f.name.trim() && f.wilaya.trim() && (!needsLocation || (numOrNull(f.lat) != null && numOrNull(f.lon) != null))
 
   async function save() {

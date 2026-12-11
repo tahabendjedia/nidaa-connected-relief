@@ -6,6 +6,7 @@ class AssociationCreateIn(BaseModel):
     wilaya: str = Field(..., min_length=2, max_length=80)
     lat: float
     lon: float
+    verified: bool = True
 
 
 class AssociationUpdateIn(BaseModel):
