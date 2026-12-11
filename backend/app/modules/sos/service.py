@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.geo import haversine_km
 from app.crypto import hash_household_token, open_envelope
+from app.modules.associations.model import Association
 from app.modules.families import repository as family_repository
 from app.modules.inventory import repository as inventory_repository
 from app.modules.receipts import service as receipt_service
@@ -88,19 +89,31 @@ def mesh_sync(db: Session, payload: MeshSyncIn) -> dict:
             body = open_envelope(env.model_dump())
             lat = float(body["lat"])
             lon = float(body["lon"])
+            hh_raw = str(body.get("hh") or body.get("hh_token") or env.id)
+            people_raw = (
+                body.get("n") if body.get("n") is not None else body.get("people", 1)
+            )
+            age_raw = (
+                body.get("age")
+                if body.get("age") is not None
+                else body.get("fix_age_s", 0)
+            )
+            people_count = int(people_raw)
+            severity = int(body.get("sev", 3))
+            accuracy = int(body.get("acc", 0))
+            fix_age_s = int(age_raw)
+            category = str(body.get("cat", "MED"))[:20]
+            cond_raw = str(body.get("cnd") or body.get("cond") or "NEED_HELP")[:40]
+            note_raw = str(
+                body.get("nt") if body.get("nt") is not None else body.get("note", "")
+            )[:200]
         except (KeyError, TypeError, ValueError) as err:
             rejected.append({"id": env.id, "reason": str(err)})
             continue
 
-        hh_raw = body.get("hh") or body.get("hh_token") or env.id
-        people_raw = body.get("n") if body.get("n") is not None else body.get("people", 1)
-        age_raw = body.get("age") if body.get("age") is not None else body.get("fix_age_s", 0)
-        cond_raw = body.get("cnd") or body.get("cond") or "NEED_HELP"
-        note_raw = body.get("nt") if body.get("nt") is not None else body.get("note", "")
-
         t_hash = hash_household_token(hh_raw)
         household = family_repository.get_or_create_household(
-            db, t_hash, members_count=int(people_raw)
+            db, t_hash, members_count=people_count
         )
 
         repository.insert_request_ignore(
@@ -109,16 +122,16 @@ def mesh_sync(db: Session, payload: MeshSyncIn) -> dict:
                 "message_id": env.id,
                 "household_id": household.id,
                 "kind": env.k,
-                "category": body.get("cat", "MED"),
+                "category": category,
                 "priority": env.p,
-                "severity": int(body.get("sev", 3)),
+                "severity": severity,
                 "lat": lat,
                 "lon": lon,
-                "accuracy": int(body.get("acc", 0)),
-                "fix_age_s": int(age_raw),
-                "people_count": int(people_raw),
-                "condition": str(cond_raw)[:40],
-                "note": str(note_raw)[:200],
+                "accuracy": accuracy,
+                "fix_age_s": fix_age_s,
+                "people_count": people_count,
+                "condition": cond_raw,
+                "note": note_raw,
                 "hops": env.h,
             },
         )
@@ -149,20 +162,29 @@ def list_my_tasks(db: Session, user: User) -> list[dict]:
 
 
 def assign_request(db: Session, message_id: str, payload: AssignIn) -> dict:
+    if payload.assigned_user_id is None and payload.assigned_association_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="assigned_user_id or assigned_association_id is required",
+        )
+
     req = repository.get_by_message_id(db, message_id)
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
 
+    target_assoc_id = payload.assigned_association_id
     if payload.assigned_user_id is not None:
         vol = db.get(User, payload.assigned_user_id)
         if not vol:
             raise HTTPException(status_code=404, detail="Volunteer not found")
         req.assigned_user_id = vol.id
-        req.assigned_association_id = (
-            payload.assigned_association_id or vol.association_id
-        )
-    elif payload.assigned_association_id is not None:
-        req.assigned_association_id = payload.assigned_association_id
+        if target_assoc_id is None:
+            target_assoc_id = vol.association_id
+
+    if target_assoc_id is not None:
+        if not db.get(Association, target_assoc_id):
+            raise HTTPException(status_code=404, detail="Association not found")
+        req.assigned_association_id = target_assoc_id
 
     req.status = "ASSIGNED"
     rcpt = receipt_service.ensure_receipt(db, req.message_id, "ASSIGNED")

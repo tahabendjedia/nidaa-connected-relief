@@ -46,6 +46,22 @@ def find_earliest_available(
     )
 
 
+def list_available_for_association(
+    db: Session, association_id: int, category: str, today: date
+) -> list[InventoryItem]:
+    return (
+        db.query(InventoryItem)
+        .filter(
+            InventoryItem.association_id == association_id,
+            InventoryItem.category == category,
+            InventoryItem.quantity > 0,
+            InventoryItem.expiry_date >= today,
+        )
+        .order_by(InventoryItem.expiry_date.asc())
+        .all()
+    )
+
+
 def get_by_id(db: Session, item_id: int) -> InventoryItem | None:
     return db.get(InventoryItem, item_id)
 
