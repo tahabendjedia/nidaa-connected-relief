@@ -30,6 +30,8 @@ Contracts: [docs/contracts.md](../docs/contracts.md) · Rules: [domain.md](domai
 
 ## Steps
 
+**Status (Dec 11):** V1–V7 are built in `dashboard/` and tested end to end in mock mode (`npm run dev:mock`, D-17). They have not yet been run against the real backend. V8 is not started. How to run it: [dashboard/README.md](../dashboard/README.md).
+
 | Step | Build | Needs | Req | Done when |
 | --- | --- | --- | --- | --- |
 | V1 | Shell: routing, RTL, `ar.json`, API client, sign-in page, menu per role | B3, D1 | W1 | Each test account signs in and sees only its own menu |
