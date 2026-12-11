@@ -38,6 +38,17 @@ def my_tasks(
     return service.list_my_tasks(db, user)
 
 
+@router.get("/requests/{message_id}")
+def get_request(
+    message_id: str,
+    user: Annotated[
+        User, Depends(require_roles("ADMIN", "COORDINATOR", "ASSOCIATION"))
+    ],
+    db: Annotated[Session, Depends(get_db)],
+):
+    return service.get_request(db, message_id, user)
+
+
 @router.patch("/requests/{message_id}/assign")
 def assign_request(
     message_id: str,

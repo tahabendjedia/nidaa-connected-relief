@@ -6,3 +6,11 @@ class AssociationCreateIn(BaseModel):
     wilaya: str = Field(..., min_length=2, max_length=80)
     lat: float
     lon: float
+
+
+class AssociationUpdateIn(BaseModel):
+    name: str | None = Field(None, min_length=2, max_length=120)
+    wilaya: str | None = Field(None, min_length=2, max_length=80)
+    lat: float | None = None
+    lon: float | None = None
+    verified: bool | None = None

@@ -305,6 +305,59 @@ class BackendIntegrationTests(unittest.TestCase):
         self.assertEqual(len(vols), 1)
         self.assertEqual(vols[0]["email"], "vol@nidaa.dz")
 
+        # Admin edits user (verify, skill, association_id=None) and non-admin gets 403
+        code, _ = request(
+            "PATCH",
+            f"/api/v1/users/{vol['id']}",
+            token=coord_tok,
+            body={"verified": False},
+        )
+        self.assertEqual(code, 403)
+
+        code, updated_vol = request(
+            "PATCH",
+            f"/api/v1/users/{vol['id']}",
+            token=admin_tok,
+            body={"verified": False, "skill": "LOGISTICS", "association_id": None},
+        )
+        self.assertEqual(code, 200, updated_vol)
+        self.assertFalse(updated_vol["verified"])
+        self.assertEqual(updated_vol["skill"], "LOGISTICS")
+        self.assertIsNone(updated_vol["association_id"])
+
+        # Admin deletes user -> 204, missing -> 404
+        code, _ = request("DELETE", f"/api/v1/users/{vol['id']}", token=admin_tok)
+        self.assertEqual(code, 204)
+        code, _ = request("DELETE", f"/api/v1/users/{vol['id']}", token=admin_tok)
+        self.assertEqual(code, 404)
+
+        # Admin creates, updates, and deletes an unlinked association; linked assoc -> 409
+        code, temp_assoc = request(
+            "POST",
+            "/api/v1/associations",
+            token=admin_tok,
+            body={"name": "Temp NGO", "wilaya": "Oran", "lat": 35.7, "lon": -0.6},
+        )
+        self.assertEqual(code, 201, temp_assoc)
+        code, patched_assoc = request(
+            "PATCH",
+            f"/api/v1/associations/{temp_assoc['id']}",
+            token=admin_tok,
+            body={"name": "Oran Aid", "verified": False},
+        )
+        self.assertEqual(code, 200, patched_assoc)
+        self.assertEqual(patched_assoc["name"], "Oran Aid")
+        self.assertFalse(patched_assoc["verified"])
+
+        code, _ = request(
+            "DELETE", f"/api/v1/associations/{self.assoc1_id}", token=admin_tok
+        )
+        self.assertEqual(code, 409)
+        code, _ = request(
+            "DELETE", f"/api/v1/associations/{temp_assoc['id']}", token=admin_tok
+        )
+        self.assertEqual(code, 204)
+
     def test_sos_sync_assign_aid_fefo_and_stats(self):
         admin_tok = self._login("admin@nidaa.dz", "adminpass123")
         coord_tok = self._login("coord@nidaa.dz", "coordpass123")
@@ -331,8 +384,9 @@ class BackendIntegrationTests(unittest.TestCase):
 
         # Create two MED inventory batches for FEFO deduction (5 + 5 = 10)
         today = date.today()
+        batch_ids = []
         for idx, (days, qty) in enumerate([(10, 5), (60, 5)], start=1):
-            code, _ = request(
+            code, created_item = request(
                 "POST",
                 "/api/v1/inventory",
                 token=assoc_tok,
@@ -344,6 +398,25 @@ class BackendIntegrationTests(unittest.TestCase):
                 },
             )
             self.assertEqual(code, 201)
+            batch_ids.append(created_item["id"])
+
+        # PATCH /inventory/{id} supports editing category and item_name
+        code, patched_inv = request(
+            "PATCH",
+            f"/api/v1/inventory/{batch_ids[0]}",
+            token=assoc_tok,
+            body={"category": "WAT", "item_name": "Temporary Rename"},
+        )
+        self.assertEqual(code, 200, patched_inv)
+        self.assertEqual(patched_inv["category"], "WAT")
+        self.assertEqual(patched_inv["item_name"], "Temporary Rename")
+        code, restored_inv = request(
+            "PATCH",
+            f"/api/v1/inventory/{batch_ids[0]}",
+            token=assoc_tok,
+            body={"category": "MED", "item_name": "Insulin Batch 1"},
+        )
+        self.assertEqual(code, 200, restored_inv)
 
         # Sync 1 valid envelope + 1 malformed body envelope
         msg_id = "550e8400e29b41d4a716446655440000"
@@ -390,11 +463,27 @@ class BackendIntegrationTests(unittest.TestCase):
         self.assertEqual(sync_res["rejected"][0]["id"], bad_id)
         self.assertEqual(sync_res["receipts"][0]["st"], "RECEIVED")
 
-        # Coordinator lists requests with matches
+        # Coordinator lists requests with matches and fetches single request
         code, reqs = request("GET", "/api/v1/requests", token=coord_tok)
         self.assertEqual(code, 200)
         self.assertEqual(len(reqs), 1)
         self.assertEqual(reqs[0]["suggested_volunteers"][0]["id"], vol["id"])
+
+        code, single_coord = request(
+            "GET", f"/api/v1/requests/{msg_id}", token=coord_tok
+        )
+        self.assertEqual(code, 200, single_coord)
+        self.assertEqual(single_coord["message_id"], msg_id)
+        self.assertIn("suggested_volunteers", single_coord)
+
+        code, single_assoc = request(
+            "GET", f"/api/v1/requests/{msg_id}", token=assoc_tok
+        )
+        self.assertEqual(code, 200, single_assoc)
+        self.assertNotIn("suggested_volunteers", single_assoc)
+
+        code, _ = request("GET", "/api/v1/requests/missing-id", token=coord_tok)
+        self.assertEqual(code, 404)
 
         # Empty assign -> 400; invalid association -> 404; valid -> 200
         code, _ = request(
