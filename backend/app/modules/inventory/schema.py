@@ -8,7 +8,7 @@ class InventoryCreateIn(BaseModel):
     category: Literal["MED", "WAT", "FOD", "SHL"]
     item_name: str = Field(..., min_length=2, max_length=120)
     quantity: int = Field(..., ge=0)
-    expiry_date: date
+    expiry_date: date | None = None  # None = no expiry
 
 
 class InventoryUpdateIn(BaseModel):

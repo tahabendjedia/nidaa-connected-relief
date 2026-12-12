@@ -1,17 +1,18 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.geo import haversine_km
-from app.crypto import hash_household_token, open_envelope
+from app.crypto import hash_household_token, open_envelope, platform_box_private_key_b64
 from app.modules.associations.model import Association
 from app.modules.families import repository as family_repository
 from app.modules.inventory import repository as inventory_repository
 from app.modules.receipts import service as receipt_service
 from app.modules.sos import repository
 from app.modules.sos.model import Request
-from app.modules.sos.schema import AssignIn, MeshSyncIn
+from app.modules.sos.schema import AssignIn, MeshSyncIn, SealedEnvelopeIn
 from app.modules.users.model import User
 
 
@@ -36,6 +37,7 @@ def serialize_request(
         "status": req.status,
         "assigned_user_id": req.assigned_user_id,
         "assigned_association_id": req.assigned_association_id,
+        "created_at": req.created_at.isoformat() if req.created_at else None,
         "received_at": req.received_at.isoformat(),
     }
     if not include_matches:
@@ -87,10 +89,30 @@ def serialize_request(
 def mesh_sync(db: Session, payload: MeshSyncIn) -> dict:
     accepted_ids: list[str] = []
     rejected: list[dict] = []
+    # Outside the per-envelope checks on purpose: a missing key is a server
+    # fault (500, phones retry), never a reason to reject an envelope.
+    box_key = platform_box_private_key_b64() if payload.envelopes else ""
 
-    for env in payload.envelopes:
+    for raw in payload.envelopes:
+        raw_id = raw.get("id")
         try:
-            body = open_envelope(env.model_dump())
+            env = SealedEnvelopeIn.model_validate(raw)
+        except ValidationError:
+            rejected.append(
+                {
+                    "id": raw_id if isinstance(raw_id, str) else "",
+                    "reason": "invalid envelope header",
+                }
+            )
+            continue
+
+        try:
+            body = open_envelope(env.model_dump(), box_key)
+        except ValueError as err:  # unreadable or altered (tampered)
+            rejected.append({"id": env.id, "reason": str(err)})
+            continue
+
+        try:
             lat = float(body["lat"])
             lon = float(body["lon"])
             hh_raw = str(body.get("hh") or body.get("hh_token") or env.id)
@@ -137,6 +159,8 @@ def mesh_sync(db: Session, payload: MeshSyncIn) -> dict:
                 "condition": cond_raw,
                 "note": note_raw,
                 "hops": env.h,
+                # The envelope has no send time: it is always expiry - 48 h.
+                "created_at": datetime.fromtimestamp(env.exp - 172800, UTC),
             },
         )
 

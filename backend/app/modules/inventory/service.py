@@ -30,10 +30,13 @@ def list_inventory(db: Session, user: User) -> list[dict]:
 
     result = []
     for item, assoc in rows:
-        is_expiring_soon = item.expiry_date <= soon_cutoff
+        is_expiring_soon = item.expiry_date is not None and item.expiry_date <= soon_cutoff
         is_own = user.association_id == item.association_id
         # Other associations only see items flagged as Transferable Surplus (<30d)
         if user.role == "ASSOCIATION" and not is_own and not is_expiring_soon:
+            continue
+        # A volunteer sees only their own association's lots (delivery form)
+        if user.role == "VOLUNTEER" and not is_own:
             continue
         result.append(
             {
@@ -43,7 +46,7 @@ def list_inventory(db: Session, user: User) -> list[dict]:
                 "category": item.category,
                 "item_name": item.item_name,
                 "quantity": item.quantity,
-                "expiry_date": item.expiry_date.isoformat(),
+                "expiry_date": item.expiry_date.isoformat() if item.expiry_date else None,
                 "is_low_stock": item.quantity < 10,
                 "is_expiring_soon": is_expiring_soon,
                 "is_own": is_own,
@@ -85,7 +88,7 @@ def update_inventory(
         item.item_name = payload.item_name.strip()
     if payload.quantity is not None:
         item.quantity = payload.quantity
-    if payload.expiry_date is not None:
+    if "expiry_date" in payload.model_fields_set:
         item.expiry_date = payload.expiry_date
     try:
         db.commit()
@@ -100,7 +103,7 @@ def update_inventory(
         "category": item.category,
         "item_name": item.item_name,
         "quantity": item.quantity,
-        "expiry_date": item.expiry_date.isoformat(),
+        "expiry_date": item.expiry_date.isoformat() if item.expiry_date else None,
     }
 
 

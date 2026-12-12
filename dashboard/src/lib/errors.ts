@@ -8,6 +8,9 @@ const SERVER: Record<string, string> = ar.server_errors
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
     if (typeof e.detail === 'string' && SERVER[e.detail]) return SERVER[e.detail]
+    // Structured details: {code: 'INSUFFICIENT_STOCK', ...}
+    const code = (e.detail as { code?: unknown } | null)?.code
+    if (typeof code === 'string' && SERVER[code]) return SERVER[code]
     if (e.status === 0) return t('errors.network')
     if (e.status === 403) return t('errors.forbidden')
     if (e.status === 404) return t('errors.not_found')

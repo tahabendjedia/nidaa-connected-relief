@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -14,7 +14,10 @@ class SealedEnvelopeIn(BaseModel):
 
 
 class MeshSyncIn(BaseModel):
-    envelopes: list[SealedEnvelopeIn] = []
+    # Each envelope is checked on its own in the service: one malformed
+    # envelope is rejected alone instead of failing the whole upload with 422,
+    # which used to block a phone's queue for good.
+    envelopes: list[dict[str, Any]] = []
     since: int = 0
 
 

@@ -214,6 +214,44 @@ class BackendIntegrationTests(unittest.TestCase):
             "b": sealed,
         }
 
+    def test_mesh_sync_rejects_bad_envelope_alone_and_never_on_server_fault(self):
+        from app.modules.sos import service as sos_service
+        from app.modules.sos.schema import MeshSyncIn
+
+        good_id = "aa0e8400e29b41d4a716446655440000"
+        good_env = self._seal_envelope(
+            good_id,
+            {
+                "id": good_id, "p": 2, "exp": 1797113400, "cat": "WAT", "sev": 2,
+                "lat": 36.7, "lon": 3.1, "acc": 10, "age": 3, "n": 2,
+                "cnd": "NEED_HELP", "nt": "", "hh": "hh-test-token",
+            },
+        )
+        # A header the schema refuses (h above the cap) used to fail the whole
+        # upload with 422 and block the phone's queue for good.
+        bad_header = dict(good_env, id="bb0e8400e29b41d4a716446655440000", h=99)
+
+        code, res = request(
+            "POST",
+            "/api/v1/mesh/sync",
+            body={"envelopes": [bad_header, good_env], "since": 0},
+        )
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res["accepted_ids"], [good_id])
+        self.assertEqual(
+            [r["id"] for r in res["rejected"]], ["bb0e8400e29b41d4a716446655440000"]
+        )
+
+        # No platform key on the server: an error, not a list of rejections
+        # (phones delete rejected relays, so that would lose real SOS).
+        with (
+            patch.dict(os.environ, {"PLATFORM_BOX_PRIVATE_KEY_B64": ""}),
+            patch.object(settings, "platform_box_private_key_b64", "", create=True),
+            self.Session() as db,
+            self.assertRaises((KeyError, RuntimeError)),
+        ):
+            sos_service.mesh_sync(db, MeshSyncIn(envelopes=[good_env], since=0))
+
     def test_auth_and_users_flow(self):
         # Missing token returns 401
         code, _ = request("GET", "/api/v1/auth/me")
@@ -544,8 +582,8 @@ class BackendIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(code, 404)
 
-        # Mismatched household for linked request returns 400
-        code, _ = request(
+        # Mismatched household for linked request returns 422 HOUSEHOLD_MISMATCH
+        code, err = request(
             "POST",
             "/api/v1/aid/deliver",
             token=assoc_tok,
@@ -556,7 +594,8 @@ class BackendIntegrationTests(unittest.TestCase):
                 "request_id": msg_id,
             },
         )
-        self.assertEqual(code, 400)
+        self.assertEqual(code, 422, err)
+        self.assertEqual(err["detail"]["code"], "HOUSEHOLD_MISMATCH")
 
         # Different association/unassigned volunteer cannot close linked request (403)
         code, other_assoc_user = request(
@@ -695,6 +734,89 @@ class BackendIntegrationTests(unittest.TestCase):
         self.assertEqual(open_envelope(contract_env), contract_body)
         with self.assertRaises(ValueError):
             open_envelope({**contract_env, "priority": 2})
+
+    def test_delivery_rules_lot_choice_no_stock_and_linked_sos(self):
+        admin_tok = self._login("admin@nidaa.dz", "adminpass123")
+        coord_tok = self._login("coord@nidaa.dz", "coordpass123")
+        assoc_tok = self._login("assoc@nidaa.dz", "assocpass123")
+
+        # Two volunteers of association 1; vol B is not the assigned one.
+        for email in ("vola@nidaa.dz", "volb@nidaa.dz"):
+            code, _ = request("POST", "/api/v1/users", token=admin_tok, body={
+                "email": email, "full_name": "Vol " + email[:4], "password": "volpassword",
+                "role": "VOLUNTEER", "skill": "MEDICAL", "association_id": self.assoc1_id,
+                "lat": 36.7, "lon": 3.1, "verified": True,
+            })
+            self.assertEqual(code, 201)
+        vola_tok = self._login("vola@nidaa.dz", "volpassword")
+        volb_tok = self._login("volb@nidaa.dz", "volpassword")
+        code, users = request("GET", "/api/v1/users", token=admin_tok)
+        vola_id = next(u["id"] for u in users if u["email"] == "vola@nidaa.dz")
+
+        # A lot with no expiry (blankets) and a short water lot
+        code, blankets = request("POST", "/api/v1/inventory", token=assoc_tok, body={
+            "category": "SHL", "item_name": "Blanket", "quantity": 20, "expiry_date": None})
+        self.assertEqual(code, 201, blankets)
+        code, water = request("POST", "/api/v1/inventory", token=assoc_tok, body={
+            "category": "WAT", "item_name": "Water 1.5L", "quantity": 3,
+            "expiry_date": (date.today() + timedelta(days=90)).isoformat()})
+        self.assertEqual(code, 201)
+
+        # A volunteer reads only their own association's lots
+        code, lots = request("GET", "/api/v1/inventory", token=vola_tok)
+        self.assertEqual(code, 200, lots)
+        self.assertTrue(lots and all(l["is_own"] for l in lots))
+        self.assertIn(None, [l["expiry_date"] for l in lots])
+
+        # Not enough stock -> 409 INSUFFICIENT_STOCK, nothing recorded
+        code, err = request("POST", "/api/v1/aid/deliver", token=vola_tok, body={
+            "hh_token": "hh_rules_family_01", "category": "WAT", "quantity": 5})
+        self.assertEqual(code, 409, err)
+        self.assertEqual(err["detail"]["code"], "INSUFFICIENT_STOCK")
+
+        # Chosen lot is used; remaining quantity comes back
+        code, ok = request("POST", "/api/v1/aid/deliver", token=vola_tok, body={
+            "hh_token": "hh_rules_family_01", "category": "SHL", "quantity": 2,
+            "inventory_item_id": blankets["id"]})
+        self.assertEqual(code, 200, ok)
+        self.assertEqual(ok["remaining_quantity"], 18)
+
+        # Delivery without stock (rescue) takes nothing
+        code, ok = request("POST", "/api/v1/aid/deliver", token=vola_tok, body={
+            "hh_token": "hh_rules_family_02", "category": "WAT", "quantity": 50, "use_stock": False})
+        self.assertEqual(code, 200, ok)
+        code, lots = request("GET", "/api/v1/inventory", token=assoc_tok)
+        self.assertEqual(next(l for l in lots if l["id"] == water["id"])["quantity"], 3)
+
+        # Linked SOS: wrong household -> 422, other volunteer -> 403, unassigned OPEN -> 403, assignee -> 200
+        msg_id = "770e8400e29b41d4a716446655440000"
+        env = self._seal_envelope(msg_id, {
+            "id": msg_id, "p": 1, "exp": 1797113400, "cat": "MED", "sev": 3,
+            "lat": 36.7, "lon": 3.1, "acc": 10, "age": 2, "n": 2, "cnd": "INJURED",
+            "nt": "", "hh": "hh_rules_family_03"})
+        code, _ = request("POST", "/api/v1/mesh/sync", body={"envelopes": [env], "since": 0})
+        self.assertEqual(code, 200)
+        code, one = request("GET", f"/api/v1/requests/{msg_id}", token=coord_tok)
+        self.assertEqual(code, 200)
+        self.assertTrue(one["created_at"].startswith("2026-12-10T22:10"))  # expiry - 48 h
+        # Cannot close an OPEN (unassigned) SOS
+        body = {"category": "SHL", "quantity": 1, "request_id": msg_id, "use_stock": False}
+        code, err = request("POST", "/api/v1/aid/deliver", token=vola_tok,
+                            body={**body, "hh_token": "hh_rules_family_03"})
+        self.assertEqual(code, 403, err)
+        code, _ = request("PATCH", f"/api/v1/requests/{msg_id}/assign", token=coord_tok,
+                          body={"assigned_user_id": vola_id})
+        self.assertEqual(code, 200)
+        code, err = request("POST", "/api/v1/aid/deliver", token=vola_tok,
+                            body={**body, "hh_token": "hh_rules_family_01"})
+        self.assertEqual(code, 422, err)
+        code, err = request("POST", "/api/v1/aid/deliver", token=volb_tok,
+                            body={**body, "hh_token": "hh_rules_family_03"})
+        self.assertEqual(code, 403, err)
+        code, ok = request("POST", "/api/v1/aid/deliver", token=vola_tok,
+                           body={**body, "hh_token": "hh_rules_family_03"})
+        self.assertEqual(code, 200, ok)
+        self.assertEqual(ok["receipt"]["st"], "DELIVERED")
 
 
 if __name__ == "__main__":

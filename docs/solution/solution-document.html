@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nidaa (نداء) — Solution document · DevFest Algiers 2026 · Connected Relief</title>
+<!--
+  Source of docs/solution-document.pdf. Edit here, then rebuild the PDF:
+    "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless --disable-gpu
+      --no-pdf-header-footer --print-to-pdf=docs\solution-document.pdf docs\solution\solution-document.html
+  Each .page is one A4 page (5 pages; the brief allows 4–5).
+  Every number in this file is either measured from the code or a rule in the code
+  (agent/domain.md, docs/contracts.md). Nothing here is invented field data.
+-->
+<style>
+@font-face { font-family: "Nidaa Heading"; src: url("../../mobile/assets/fonts/thmanyahserifdisplay-Medium.otf"); }
+@font-face { font-family: "Nidaa Body"; src: url("../../mobile/assets/fonts/TheYearofHandicrafts-Regular.otf"); }
+@page { size: A4; margin: 0; }
+:root {
+  --fg: #0B141A; --muted: #5B6B75; --primary: #004B88; --brand: #00A896; --brand-bg: #E6FBF8;
+  --sos: #D92D20; --sos-bg: #FEF3F2; --ok: #067647; --ok-bg: #ECFDF3; --border: #DDE6EA; --panel: #F4F7F9;
+  --info: #006788; --info-bg: #E7F6FD; --warn: #B54708; --warn-bg: #FFFAEB;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #fff; }
+body { font-family: "Segoe UI", system-ui, sans-serif; color: var(--fg); font-size: 12.2px; line-height: 1.42;
+       -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.page { width: 210mm; height: 297mm; padding: 13mm 14mm 11mm; position: relative; overflow: hidden;
+        break-after: page; page-break-after: always; }
+.page:last-child { break-after: auto; page-break-after: auto; }
+.foot { position: absolute; bottom: 6mm; left: 14mm; right: 14mm; display: flex; justify-content: space-between;
+        font-size: 9.5px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 4px; }
+h1 { font-size: 26px; margin: 0; color: var(--primary); letter-spacing: -0.3px; }
+h2 { font-size: 16.5px; margin: 0 0 6px; color: var(--primary); display: flex; align-items: baseline; gap: 8px; }
+h2 .n { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: #fff;
+        font-size: 12px; align-items: center; justify-content: center; flex: none; position: relative; top: -1px; }
+h3 { font-size: 12.8px; margin: 10px 0 4px; color: var(--fg); }
+p { margin: 0 0 6px; }
+ul { margin: 0 0 6px; padding-left: 16px; }
+li { margin: 0 0 2px; }
+.ar { font-family: "Nidaa Heading", "Segoe UI", serif; direction: rtl; unicode-bidi: isolate; }
+.lead { font-size: 13px; color: #24323B; }
+.muted { color: var(--muted); }
+.small { font-size: 10.5px; }
+b, strong { font-weight: 600; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.cols3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.card { border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; background: #fff; }
+.panel { background: var(--panel); border-radius: 8px; padding: 9px 11px; }
+.tag { display: inline-block; font-size: 9.5px; font-weight: 600; padding: 1px 6px; border-radius: 10px; background: var(--brand-bg); color: #006D63; }
+table { border-collapse: collapse; width: 100%; font-size: 11px; }
+th, td { border-bottom: 1px solid var(--border); padding: 4px 6px; text-align: left; vertical-align: top; }
+th { background: var(--panel); font-weight: 600; font-size: 10.5px; }
+td.c, th.c { text-align: center; }
+.y { color: var(--ok); font-weight: 700; } .n { color: #A3B1B9; } .p { color: var(--warn); font-weight: 700; }
+tr.us td { background: var(--brand-bg); font-weight: 600; }
+.fill { background: var(--warn-bg); border: 1px dashed #F79009; border-radius: 8px; padding: 8px 11px; }
+.fill b { color: var(--warn); }
+.title-band { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid var(--brand); padding-bottom: 8px; margin-bottom: 10px; }
+.title-band .ar { font-size: 30px; color: var(--primary); }
+.kicker { font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 600; }
+svg text { font-family: "Segoe UI", system-ui, sans-serif; }
+.figcap { font-size: 10px; color: var(--muted); margin-top: 2px; }
+.chain { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.chain .card { padding: 7px 8px; font-size: 10.8px; position: relative; }
+.chain .card h4 { margin: 0 0 3px; font-size: 11px; color: var(--primary); text-transform: uppercase; letter-spacing: .5px; }
+.chain .card:not(:last-child)::after { content: "›"; position: absolute; right: -8px; top: 38%; font-size: 18px; color: var(--brand); font-weight: 700; }
+</style>
+<script>
+  // ?p=N shows only page N (used to check each page as an image).
+  const m = location.search.match(/p=(\d)/);
+  if (m) document.addEventListener('DOMContentLoaded', () =>
+    document.querySelectorAll('.page').forEach((el, i) => { if (i + 1 !== +m[1]) el.style.display = 'none'; }));
+</script>
+</head>
+<body>
+
+<!-- ═════════════════════════════ PAGE 1 ═════════════════════════════ -->
+<section class="page">
+  <div class="title-band">
+    <div>
+      <div class="kicker">DevFest Algiers 2026 · Track: Connected Relief · Solution document</div>
+      <h1>Nidaa — one loop from a cut-off family to the right aid</h1>
+    </div>
+    <div class="ar">نداء</div>
+  </div>
+
+  <p class="lead">
+    When towers fall, the people who need help most become invisible, and the associations that could help work
+    blind and in parallel. <b>Nidaa is one closed loop, not two apps</b>: an Android app lets a family send an SOS
+    with no internet; the SOS hops <b>phone to phone over Bluetooth</b>, sealed so only the platform can read it,
+    until any phone reaches the platform. The <b>Arabic RTL dashboard</b> ranks it, suggests the nearest volunteer
+    with the right skill and the nearest stock, and a coordinator assigns it. A <b>signed receipt travels back the
+    same way</b>: the family sees “team assigned”, relays erase their copy. At delivery the volunteer scans the
+    family’s QR; stock goes down and a <b>7-day cross-association check</b> stops the same family getting the same
+    aid twice while another gets nothing.
+  </p>
+
+  <!-- The loop -->
+  <svg viewBox="0 0 760 132" width="100%" style="display:block;margin:4px 0 2px">
+    <defs>
+      <marker id="ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#00A896"/></marker>
+      <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#067647"/></marker>
+    </defs>
+    <g font-size="11">
+      <!-- step boxes -->
+      <g>
+        <rect x="4" y="18" width="112" height="70" rx="10" fill="#FEF3F2" stroke="#D92D20"/>
+        <text x="60" y="38" text-anchor="middle" font-weight="700" fill="#D92D20">1 · SOS</text>
+        <text x="60" y="55" text-anchor="middle">3 taps, GPS + need</text>
+        <text x="60" y="70" text-anchor="middle">sealed on the phone</text>
+      </g>
+      <g>
+        <rect x="132" y="18" width="112" height="70" rx="10" fill="#E6FBF8" stroke="#00A896"/>
+        <text x="188" y="38" text-anchor="middle" font-weight="700" fill="#006D63">2 · Hand to hand</text>
+        <text x="188" y="55" text-anchor="middle">Bluetooth relay,</text>
+        <text x="188" y="70" text-anchor="middle">no internet needed</text>
+      </g>
+      <g>
+        <rect x="260" y="18" width="112" height="70" rx="10" fill="#E7F6FD" stroke="#006788"/>
+        <text x="316" y="38" text-anchor="middle" font-weight="700" fill="#006788">3 · Platform</text>
+        <text x="316" y="55" text-anchor="middle">first phone online</text>
+        <text x="316" y="70" text-anchor="middle">uploads; stored once</text>
+      </g>
+      <g>
+        <rect x="388" y="18" width="112" height="70" rx="10" fill="#E7F6FD" stroke="#004B88"/>
+        <text x="444" y="38" text-anchor="middle" font-weight="700" fill="#004B88">4 · Assign</text>
+        <text x="444" y="55" text-anchor="middle">nearest skilled</text>
+        <text x="444" y="70" text-anchor="middle">volunteer + stock</text>
+      </g>
+      <g>
+        <rect x="516" y="18" width="112" height="70" rx="10" fill="#ECFDF3" stroke="#067647"/>
+        <text x="572" y="38" text-anchor="middle" font-weight="700" fill="#067647">5 · Receipt back</text>
+        <text x="572" y="55" text-anchor="middle">signed, hops back:</text>
+        <text x="572" y="70" text-anchor="middle">“team assigned”</text>
+      </g>
+      <g>
+        <rect x="644" y="18" width="112" height="70" rx="10" fill="#FFFAEB" stroke="#B54708"/>
+        <text x="700" y="38" text-anchor="middle" font-weight="700" fill="#B54708">6 · Deliver</text>
+        <text x="700" y="55" text-anchor="middle">scan family QR,</text>
+        <text x="700" y="70" text-anchor="middle">stock −1, no double</text>
+      </g>
+      <!-- forward arrows -->
+      <g stroke="#00A896" stroke-width="2" marker-end="url(#ar1)">
+        <line x1="117" y1="53" x2="130" y2="53"/><line x1="245" y1="53" x2="258" y2="53"/>
+        <line x1="373" y1="53" x2="386" y2="53"/><line x1="501" y1="53" x2="514" y2="53"/><line x1="629" y1="53" x2="642" y2="53"/>
+      </g>
+      <!-- receipt path back to the family -->
+      <path d="M572,89 C572,122 60,122 60,92" fill="none" stroke="#067647" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#ar2)"/>
+      <text x="316" y="128" text-anchor="middle" fill="#067647" font-size="10.5">the receipt rides back through the same phones · relays delete the SOS they carried</text>
+    </g>
+  </svg>
+
+  <h2><span class="n">1</span>Existing solutions and their limits in this crisis</h2>
+  <p>Good tools exist, but each covers one half of the problem. None links a family with no network to the
+     associations that decide who gets what.</p>
+  <div class="cols">
+    <div>
+      <ul>
+        <li><b>WhatsApp / Facebook groups, phone calls, spreadsheets</b>: how most associations coordinate in practice. Needs a network, nothing is structured or de-duplicated, and personal data spreads in group chats.</li>
+        <li><b>LMMS</b> (World Vision’s Last Mile Mobile Solutions): beneficiary registration and distribution tracking. Built around one organisation’s programme; affected people can’t use it to ask for help.</li>
+        <li><b>KoBoToolbox / ODK</b>: excellent offline forms for field teams. Data flows from staff, not from the cut-off family; no relay between phones.</li>
+      </ul>
+    </div>
+    <div>
+      <ul>
+        <li><b>Bridgefy</b>: Bluetooth mesh messaging used during protests. Chat, not a structured SOS with priority and location for a relief platform; academic researchers published practical attacks on its security (2020, and again after its fixes).</li>
+        <li><b>Briar</b>: secure peer-to-peer messenger. Contacts must be added in person first; messages reach people, not a coordination desk.</li>
+        <li><b>Meshtastic / goTenna</b>: long-range radio mesh. Needs extra hardware families don’t own.</li>
+        <li><b>Satellite SOS</b> on some recent phones: limited to specific models and countries; no link to local associations.</li>
+      </ul>
+    </div>
+  </div>
+
+  <table style="margin-top:4px">
+    <tr><th>Tool</th><th class="c">Family can ask for help with no network</th><th class="c">Request reaches a coordination platform</th><th class="c">Sender learns help is coming</th><th class="c">Stops duplicate aid across associations</th><th class="c">Ordinary phones only</th></tr>
+    <tr><td>Messaging groups &amp; spreadsheets</td><td class="c n">✗</td><td class="c p">~ manual</td><td class="c p">~</td><td class="c n">✗</td><td class="c y">✓</td></tr>
+    <tr><td>LMMS</td><td class="c n">✗</td><td class="c p">~ registration</td><td class="c n">✗</td><td class="c p">~ one org</td><td class="c p">~</td></tr>
+    <tr><td>KoBoToolbox / ODK</td><td class="c n">✗</td><td class="c y">✓</td><td class="c n">✗</td><td class="c n">✗</td><td class="c y">✓</td></tr>
+    <tr><td>Bridgefy</td><td class="c y">✓</td><td class="c n">✗</td><td class="c n">✗</td><td class="c n">✗</td><td class="c y">✓</td></tr>
+    <tr><td>Briar</td><td class="c p">~ known contacts</td><td class="c n">✗</td><td class="c n">✗</td><td class="c n">✗</td><td class="c y">✓</td></tr>
+    <tr><td>Meshtastic / goTenna</td><td class="c y">✓</td><td class="c n">✗</td><td class="c n">✗</td><td class="c n">✗</td><td class="c n">✗ radio</td></tr>
+    <tr class="us"><td>Nidaa</td><td class="c y">✓</td><td class="c y">✓</td><td class="c y">✓ signed</td><td class="c y">✓ 7 days</td><td class="c y">✓ Android</td></tr>
+  </table>
+  <div class="figcap">✓ yes · ~ partly · ✗ no. Based on each tool’s public description and purpose; they are good at what they were built for.</div>
+
+  <div class="foot"><span>Nidaa (نداء) · Connected Relief · DevFest Algiers 2026</span><span>1 / 5</span></div>
+</section>
+
+<!-- ═════════════════════════════ PAGE 2 ═════════════════════════════ -->
+<section class="page">
+  <h2><span class="n">2</span>What makes Nidaa different</h2>
+  <p><b>The field scenario we target:</b> an earthquake or flash flood in a wilaya such as Boumerdès or Tipaza.
+     Towers are down or saturated, roads are cut, families still have phones with some battery. Civil Protection
+     and several associations converge on the area within hours, each with its own lists and stock. Two gaps open at
+     once: <b>the families can’t be heard</b>, and <b>the helpers can’t see each other</b>. Nidaa closes both with one
+     flow, on the phones people already own.</p>
+
+  <div class="cols3" style="margin-top:8px">
+    <div class="card"><span class="tag">Closed loop</span>
+      <h3 style="margin-top:5px">The same request, end to end</h3>
+      <p>The SOS sent offline <i>is</i> the need on the dashboard, the assigned task, and the delivery that closes it.
+         The answer travels back to the family through the mesh. Coordination and offline communication are one
+         system, not two screens side by side.</p></div>
+    <div class="card"><span class="tag">Blind relay</span>
+      <h3 style="margin-top:5px">Relays carry, but can’t read</h3>
+      <p>Each SOS is sealed on the phone with the platform’s public key (libsodium sealed box). A stranger’s phone
+         carries it without seeing location, condition or note. The routing header is bound to the sealed copy, so a
+         relay that changes the priority is caught.</p></div>
+    <div class="card"><span class="tag">Signed receipts</span>
+      <h3 style="margin-top:5px">Proof that help is coming</h3>
+      <p>The platform signs each status (received → assigned → delivered, Ed25519). The family’s phone shows it
+         offline, and relays delete the SOS they carried. Only the platform can sign, so nobody can forge a receipt
+         to erase someone’s call for help.</p></div>
+    <div class="card"><span class="tag">Fair distribution</span>
+      <h3 style="margin-top:5px">One family, one record, all associations</h3>
+      <p>A QR on the family’s phone holds a random token, never a name. At delivery the platform checks the last 7
+         days across <b>every</b> association: a second WATER parcel triggers a warning, families nobody reached
+         become visible.</p></div>
+    <div class="card"><span class="tag">Smart stock</span>
+      <h3 style="margin-top:5px">Nothing spoils in one warehouse while another is empty</h3>
+      <p>Stock is tracked per lot, first-expiring first out. Lots expiring within 30 days appear as surplus to all
+         associations; the suggestion for each SOS names the nearest association that holds the right stock.</p></div>
+    <div class="card"><span class="tag">Zero setup</span>
+      <h3 style="margin-top:5px">Works under pressure</h3>
+      <p>No account and no pairing for families; 3 taps to send. Phones find each other and the platform by
+         themselves; Ferry Mode keeps relaying in a pocket. <b>The app spreads itself</b>: one phone opens a temporary
+         Wi-Fi and serves the app to the next by QR, with no internet.</p></div>
+  </div>
+
+  <h3>Who uses it, and how</h3>
+  <table>
+    <tr><th style="width:18%">Person</th><th style="width:22%">Where</th><th>What they do in seconds</th></tr>
+    <tr><td><b>Family</b> (no account)</td><td>Android app, Arabic RTL, offline</td><td>Press SOS, pick a need (medical, water, food, shelter, trapped), people and severity; see “received / team assigned / delivered”; show the family QR.</td></tr>
+    <tr><td><b>Any phone nearby</b></td><td>Same app, Ferry Mode</td><td>Nothing: it carries sealed SOS and receipts automatically, priority first, and uploads when it reaches the platform.</td></tr>
+    <tr><td><b>Coordinator</b></td><td>Dashboard: map + board</td><td>See SOS by priority and hops, take the suggested volunteer (skill match, distance) and stock, assign.</td></tr>
+    <tr><td><b>Volunteer</b></td><td>Dashboard on a phone</td><td>Open “my tasks”, scan the family QR, record the delivery; get the duplicate warning if the family was served in the last 7 days.</td></tr>
+    <tr><td><b>Association</b></td><td>Dashboard</td><td>Manage its own lots, see expiring and low stock, see other associations’ surplus.</td></tr>
+    <tr><td><b>Admin</b></td><td>Dashboard</td><td>Create users, verify volunteers and their skill (e.g. doctors), manage associations, read statistics.</td></tr>
+  </table>
+
+  <h3>Design choices that serve the field, not the demo</h3>
+  <div class="cols">
+    <ul>
+      <li><b>Distress first.</b> Trapped and severe calls get priority 1 and are always sent first; when a phone’s queue is full, the lowest-priority relayed calls are dropped first and the phone’s own SOS never is.</li>
+      <li><b>Bounded flooding.</b> Each SOS has a unique id, a 48-hour lifetime and at most 8 hops; a phone keeps at most 200 relayed calls. Duplicates arriving from two directions are stored once, on the phone and on the server.</li>
+    </ul>
+    <ul>
+      <li><b>Small enough for weak links.</b> A sealed SOS is 425–505 bytes, a receipt 181 bytes (measured, p.4).</li>
+      <li><b>Low-end phones.</b> Android 8+, no special hardware, no third-party mesh SDK or cloud service: only Android’s own Bluetooth stack.</li>
+      <li><b>Privacy by design.</b> No name, phone number or device id ever travels; the server stores a hash of the family token.</li>
+    </ul>
+  </div>
+
+  <div class="foot"><span>Nidaa (نداء) · Connected Relief · DevFest Algiers 2026</span><span>2 / 5</span></div>
+</section>
+
+<!-- ═════════════════════════════ PAGE 3 ═════════════════════════════ -->
+<section class="page">
+  <h2><span class="n">3</span>System architecture</h2>
+  <p>Three parts: the family app (Flutter, Android), the platform API (FastAPI + PostgreSQL/PostGIS) and the web
+     dashboard (React, Arabic RTL). The phones talk to each other over Bluetooth and to the platform over plain
+     HTTP, only through one route, <code>POST /mesh/sync</code>.</p>
+
+  <!-- ARCHITECTURE DIAGRAM (same drawing as docs/architecture.svg) -->
+  <svg viewBox="0 0 760 430" width="100%" style="display:block">
+    <defs>
+      <marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#D92D20"/></marker>
+      <marker id="a-grn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#067647"/></marker>
+      <marker id="a-blu" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#004B88"/></marker>
+    </defs>
+    <!-- zones -->
+    <rect x="4" y="4" width="356" height="422" rx="12" fill="#F4F7F9" stroke="#DDE6EA"/>
+    <text x="18" y="24" font-size="10.5" font-weight="700" fill="#5B6B75" letter-spacing="1">CUT-OFF AREA · NO INTERNET, NO PHONE NETWORK</text>
+    <rect x="376" y="4" width="380" height="422" rx="12" fill="#F0F6FB" stroke="#C9DCEB"/>
+    <text x="390" y="24" font-size="10.5" font-weight="700" fill="#004B88" letter-spacing="1">PLATFORM · LAPTOP SERVER ON ITS OWN HOTSPOT</text>
+
+    <!-- phones -->
+    <g font-size="10.5">
+      <g>
+        <rect x="16" y="40" width="100" height="176" rx="14" fill="#fff" stroke="#0B141A" stroke-width="1.5"/>
+        <text x="66" y="60" text-anchor="middle" font-weight="700">Phone A</text>
+        <text x="66" y="74" text-anchor="middle" fill="#5B6B75">family</text>
+        <rect x="24" y="82" width="84" height="22" rx="5" fill="#FEF3F2"/><text x="66" y="97" text-anchor="middle" fill="#D92D20" font-weight="600">SOS in 3 taps</text>
+        <rect x="24" y="108" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="66" y="123" text-anchor="middle">Seal (libsodium)</text>
+        <rect x="24" y="134" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="66" y="149" text-anchor="middle">Queue (SQLite)</text>
+        <rect x="24" y="160" width="84" height="22" rx="5" fill="#E6FBF8"/><text x="66" y="175" text-anchor="middle">Bluetooth mesh</text>
+        <rect x="24" y="186" width="84" height="22" rx="5" fill="#FFFAEB"/><text x="66" y="201" text-anchor="middle">Family QR</text>
+      </g>
+      <g>
+        <rect x="132" y="40" width="100" height="176" rx="14" fill="#fff" stroke="#0B141A" stroke-width="1.5"/>
+        <text x="182" y="60" text-anchor="middle" font-weight="700">Phone B</text>
+        <text x="182" y="74" text-anchor="middle" fill="#5B6B75">any phone · relay</text>
+        <rect x="140" y="82" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="182" y="97" text-anchor="middle">Ferry Mode</text>
+        <rect x="140" y="108" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="182" y="123" text-anchor="middle">Stores blind</text>
+        <rect x="140" y="134" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="182" y="149" text-anchor="middle">Priority first</text>
+        <rect x="140" y="160" width="84" height="22" rx="5" fill="#E6FBF8"/><text x="182" y="175" text-anchor="middle">Bluetooth mesh</text>
+        <rect x="140" y="186" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="182" y="201" text-anchor="middle">Shares the app</text>
+      </g>
+      <g>
+        <rect x="248" y="40" width="100" height="176" rx="14" fill="#fff" stroke="#0B141A" stroke-width="1.5"/>
+        <text x="298" y="60" text-anchor="middle" font-weight="700">Phone C</text>
+        <text x="298" y="74" text-anchor="middle" fill="#5B6B75">reaches the hotspot</text>
+        <rect x="256" y="82" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="298" y="97" text-anchor="middle">Finds platform</text>
+        <rect x="256" y="108" width="84" height="22" rx="5" fill="#E7F6FD"/><text x="298" y="123" text-anchor="middle">Uploads batch</text>
+        <rect x="256" y="134" width="84" height="22" rx="5" fill="#ECFDF3"/><text x="298" y="149" text-anchor="middle">Brings receipts</text>
+        <rect x="256" y="160" width="84" height="22" rx="5" fill="#E6FBF8"/><text x="298" y="175" text-anchor="middle">Bluetooth mesh</text>
+        <rect x="256" y="186" width="84" height="22" rx="5" fill="#F4F7F9"/><text x="298" y="201" text-anchor="middle">Ferry Mode</text>
+      </g>
+    </g>
+    <!-- phone links -->
+    <g stroke-width="2">
+      <line x1="117" y1="168" x2="130" y2="168" stroke="#D92D20" marker-end="url(#a-red)"/>
+      <line x1="233" y1="168" x2="246" y2="168" stroke="#D92D20" marker-end="url(#a-red)"/>
+      <line x1="131" y1="178" x2="118" y2="178" stroke="#067647" marker-end="url(#a-grn)"/>
+      <line x1="247" y1="178" x2="234" y2="178" stroke="#067647" marker-end="url(#a-grn)"/>
+    </g>
+    <!-- mesh explainer -->
+    <g font-size="10.3">
+      <rect x="16" y="228" width="332" height="118" rx="8" fill="#fff" stroke="#DDE6EA"/>
+      <text x="28" y="246" font-weight="700" fill="#006D63">Phone to phone (Bluetooth, no internet)</text>
+      <text x="28" y="263">• Find: BLE advertisement with the Nidaa service id</text>
+      <text x="28" y="279">• Link: Bluetooth socket, length-prefixed JSON frames</text>
+      <text x="28" y="295">• Swap inventories, then send only what the other lacks:</text>
+      <text x="40" y="310"><tspan fill="#067647" font-weight="600">receipts first</tspan>, then <tspan fill="#D92D20" font-weight="600">sealed SOS by priority</tspan></text>
+      <text x="28" y="326">• New items forwarded at once; re-check every 15 s</text>
+      <text x="28" y="341">• Each hop +1, max 8 · lifetime 48 h · same id stored once</text>
+    </g>
+    <g font-size="10.3">
+      <rect x="16" y="356" width="332" height="60" rx="8" fill="#FFFAEB" stroke="#F5D08A"/>
+      <text x="28" y="374" font-weight="700" fill="#B54708">Family QR = random token (no name, no phone)</text>
+      <text x="28" y="390">Scanned by the volunteer at delivery. The server only</text>
+      <text x="28" y="405">keeps SHA-256(token): one record per family, all associations.</text>
+    </g>
+
+    <!-- upload arrow -->
+    <path d="M348,118 L398,118" stroke="#004B88" stroke-width="2.2" marker-end="url(#a-blu)"/>
+    <path d="M398,146 L350,146" stroke="#067647" stroke-width="2.2" marker-end="url(#a-grn)"/>
+    <text x="373" y="110" font-size="9.5" text-anchor="middle" fill="#004B88" font-weight="600">sealed</text>
+    <text x="373" y="160" font-size="9.5" text-anchor="middle" fill="#067647" font-weight="600">receipts</text>
+
+    <!-- API -->
+    <g font-size="10.5">
+      <rect x="400" y="40" width="200" height="262" rx="10" fill="#fff" stroke="#004B88" stroke-width="1.5"/>
+      <text x="500" y="60" text-anchor="middle" font-weight="700" fill="#004B88">Platform API · FastAPI (Python)</text>
+      <rect x="410" y="70" width="180" height="34" rx="5" fill="#E7F6FD"/>
+      <text x="500" y="84" text-anchor="middle" font-weight="600">POST /mesh/sync · ingest</text>
+      <text x="500" y="98" text-anchor="middle" fill="#5B6B75" font-size="9.8">open seal · check header · store once</text>
+      <rect x="410" y="108" width="180" height="34" rx="5" fill="#ECFDF3"/>
+      <text x="500" y="122" text-anchor="middle" font-weight="600">Receipt signer (Ed25519)</text>
+      <text x="500" y="136" text-anchor="middle" fill="#5B6B75" font-size="9.8">received · assigned · delivered</text>
+      <rect x="410" y="146" width="180" height="34" rx="5" fill="#F4F7F9"/>
+      <text x="500" y="160" text-anchor="middle" font-weight="600">Requests + matching</text>
+      <text x="500" y="174" text-anchor="middle" fill="#5B6B75" font-size="9.8">nearest verified volunteer by skill · stock</text>
+      <rect x="410" y="184" width="180" height="34" rx="5" fill="#FFFAEB"/>
+      <text x="500" y="198" text-anchor="middle" font-weight="600">Aid delivery</text>
+      <text x="500" y="212" text-anchor="middle" fill="#5B6B75" font-size="9.8">7-day duplicate check · stock −1</text>
+      <rect x="410" y="222" width="180" height="34" rx="5" fill="#F4F7F9"/>
+      <text x="500" y="236" text-anchor="middle" font-weight="600">Inventory · surplus · stats</text>
+      <text x="500" y="250" text-anchor="middle" fill="#5B6B75" font-size="9.8">lots, first-expiring first, alerts</text>
+      <rect x="410" y="260" width="180" height="34" rx="5" fill="#F4F7F9"/>
+      <text x="500" y="274" text-anchor="middle" font-weight="600">Users · roles (RBAC)</text>
+      <text x="500" y="288" text-anchor="middle" fill="#5B6B75" font-size="9.8">Argon2 passwords · JWT · 403 on server</text>
+    </g>
+    <!-- DB -->
+    <g font-size="10.5">
+      <path d="M420,332 a80,10 0 0,0 160,0 v48 a80,10 0 0,1 -160,0 z" fill="#fff" stroke="#004B88" stroke-width="1.5"/>
+      <ellipse cx="500" cy="332" rx="80" ry="10" fill="#E7F6FD" stroke="#004B88" stroke-width="1.5"/>
+      <text x="500" y="361" text-anchor="middle" font-weight="700">PostgreSQL + PostGIS</text>
+      <text x="500" y="376" text-anchor="middle" fill="#5B6B75" font-size="9.8">7 tables · unique ids · no names</text>
+    </g>
+    <line x1="500" y1="303" x2="500" y2="320" stroke="#004B88" stroke-width="2" marker-end="url(#a-blu)"/>
+    <!-- dashboard -->
+    <g font-size="10.5">
+      <rect x="616" y="40" width="130" height="340" rx="10" fill="#fff" stroke="#0B141A" stroke-width="1.5"/>
+      <text x="681" y="58" text-anchor="middle" font-weight="700">Web dashboard</text>
+      <text x="681" y="72" text-anchor="middle" fill="#5B6B75" font-size="9.8">React · Arabic RTL</text>
+      <rect x="624" y="82" width="114" height="62" rx="5" fill="#E7F6FD"/>
+      <text x="681" y="97" text-anchor="middle" font-weight="600">Coordinator</text>
+      <text x="681" y="111" text-anchor="middle" font-size="9.8">map + board by priority</text>
+      <text x="681" y="124" text-anchor="middle" font-size="9.8">suggestion → assign</text>
+      <text x="681" y="137" text-anchor="middle" font-size="9.8">household history</text>
+      <rect x="624" y="150" width="114" height="62" rx="5" fill="#FFFAEB"/>
+      <text x="681" y="165" text-anchor="middle" font-weight="600">Volunteer (phone)</text>
+      <text x="681" y="179" text-anchor="middle" font-size="9.8">my tasks · scan QR</text>
+      <text x="681" y="192" text-anchor="middle" font-size="9.8">record delivery</text>
+      <text x="681" y="205" text-anchor="middle" font-size="9.8">duplicate warning</text>
+      <rect x="624" y="218" width="114" height="62" rx="5" fill="#F4F7F9"/>
+      <text x="681" y="233" text-anchor="middle" font-weight="600">Association</text>
+      <text x="681" y="247" text-anchor="middle" font-size="9.8">own stock lots</text>
+      <text x="681" y="260" text-anchor="middle" font-size="9.8">expiring · low</text>
+      <text x="681" y="273" text-anchor="middle" font-size="9.8">others’ surplus</text>
+      <rect x="624" y="286" width="114" height="62" rx="5" fill="#F4F7F9"/>
+      <text x="681" y="301" text-anchor="middle" font-weight="600">Admin</text>
+      <text x="681" y="315" text-anchor="middle" font-size="9.8">users · verify skills</text>
+      <text x="681" y="328" text-anchor="middle" font-size="9.8">associations</text>
+      <text x="681" y="341" text-anchor="middle" font-size="9.8">statistics</text>
+    </g>
+    <line x1="601" y1="150" x2="614" y2="150" stroke="#004B88" stroke-width="2" marker-end="url(#a-blu)"/>
+    <line x1="615" y1="162" x2="602" y2="162" stroke="#004B88" stroke-width="2" marker-end="url(#a-blu)"/>
+    <text x="681" y="362" font-size="9" fill="#004B88" text-anchor="middle">REST + JWT,</text><text x="681" y="373" font-size="9" fill="#004B88" text-anchor="middle">roles checked on server</text>
+    <!-- QR scanned at delivery -->
+    <path d="M348,386 C470,418 640,420 681,382" fill="none" stroke="#B54708" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#a-blu)"/>
+    <text x="470" y="419" font-size="9.5" fill="#B54708">family QR scanned at delivery → /aid/deliver</text>
+  </svg>
+  <div class="figcap">Figure 1. Main components and how they communicate. Red: sealed SOS. Green: signed receipts. Blue: platform traffic. Also in the repo as <code>docs/architecture.svg</code>.</div>
+
+  <h3>Why these choices</h3>
+  <table>
+    <tr><th style="width:24%">Choice</th><th>Why</th></tr>
+    <tr><td><b>Bluetooth, Android’s own stack</b> (BLE to find, socket to transfer; Kotlin)</td><td>Works with no router and no internet, without pairing or a prompt to accept, and with no third-party SDK or account. Wi-Fi Direct support stays in the code as an alternative path.</td></tr>
+    <tr><td><b>Store-and-forward with inventories</b></td><td>Phones meet briefly and unpredictably. Swapping a short list of ids (15.8 KB even for 200 SOS + 200 receipts) means each link sends only what is missing; receipts first frees space everywhere; priority order puts distress calls first.</td></tr>
+    <tr><td><b>Sealed box + signed receipts</b> (libsodium)</td><td>Strangers carry each other’s calls, so confidentiality must not depend on trusting relays. Public-key sealing needs no key exchange with anyone; Ed25519 receipts give an unforgeable “done” that any phone can check offline.</td></tr>
+    <tr><td><b>One idempotent upload route</b></td><td>The same SOS can reach the platform through several gateways, again and again. Insert-once by message id makes repeats harmless; each envelope is checked on its own, so one bad envelope never blocks a phone’s queue.</td></tr>
+    <tr><td><b>FastAPI + PostgreSQL/PostGIS</b></td><td>Typed validation on every input (Pydantic), unique constraints that enforce “no duplicate” in the schema itself, geographic data for distance. Runs on one laptop in the field, or any server.</td></tr>
+    <tr><td><b>Flutter app, React dashboard</b></td><td>Most phones in the field are Android, often low-end; one Flutter codebase, Arabic RTL first, large targets. The dashboard is a website: nothing to install for associations, works on a volunteer’s phone.</td></tr>
+  </table>
+
+  <div class="foot"><span>Nidaa (نداء) · Connected Relief · DevFest Algiers 2026</span><span>3 / 5</span></div>
+</section>
+
+<!-- ═════════════════════════════ PAGE 4 ═════════════════════════════ -->
+<section class="page">
+  <h3 style="margin-top:0;font-size:14px;color:var(--primary)">How a call for help travels without internet, and how the answer comes back</h3>
+  <svg viewBox="0 0 760 392" width="100%" style="display:block">
+    <defs>
+      <marker id="s-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#D92D20"/></marker>
+      <marker id="s-grn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#067647"/></marker>
+      <marker id="s-blu" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#004B88"/></marker>
+    </defs>
+    <g font-size="10.5">
+      <!-- heads -->
+      <g font-weight="700" text-anchor="middle">
+        <rect x="30" y="4" width="100" height="26" rx="6" fill="#FEF3F2" stroke="#D92D20"/><text x="80" y="21">Phone A · family</text>
+        <rect x="180" y="4" width="100" height="26" rx="6" fill="#F4F7F9" stroke="#5B6B75"/><text x="230" y="21">Phone B · relay</text>
+        <rect x="330" y="4" width="100" height="26" rx="6" fill="#F4F7F9" stroke="#5B6B75"/><text x="380" y="21">Phone C · gateway</text>
+        <rect x="480" y="4" width="110" height="26" rx="6" fill="#E7F6FD" stroke="#004B88"/><text x="535" y="21">Platform API</text>
+        <rect x="640" y="4" width="110" height="26" rx="6" fill="#fff" stroke="#0B141A"/><text x="695" y="21">Dashboard</text>
+      </g>
+      <g stroke="#C5D2D9" stroke-dasharray="3 3">
+        <line x1="80" y1="30" x2="80" y2="388"/><line x1="230" y1="30" x2="230" y2="388"/><line x1="380" y1="30" x2="380" y2="388"/>
+        <line x1="535" y1="30" x2="535" y2="388"/><line x1="695" y1="30" x2="695" y2="388"/>
+      </g>
+      <!-- 1 -->
+      <rect x="20" y="40" width="120" height="30" rx="5" fill="#FEF3F2"/>
+      <text x="80" y="53" text-anchor="middle">① SOS sealed, queued</text><text x="80" y="65" text-anchor="middle" fill="#5B6B75" font-size="9.5">airplane mode is fine</text>
+      <!-- 2 -->
+      <line x1="80" y1="88" x2="228" y2="88" stroke="#D92D20" stroke-width="2" marker-end="url(#s-red)"/>
+      <text x="155" y="83" text-anchor="middle">② sealed SOS · hop 1</text>
+      <!-- 3 -->
+      <line x1="230" y1="112" x2="378" y2="112" stroke="#D92D20" stroke-width="2" marker-end="url(#s-red)"/>
+      <text x="305" y="107" text-anchor="middle">③ sealed SOS · hop 2</text>
+      <text x="305" y="125" text-anchor="middle" fill="#5B6B75" font-size="9.5">B passes it on at once (already linked)</text>
+      <!-- 4 -->
+      <line x1="380" y1="146" x2="533" y2="146" stroke="#004B88" stroke-width="2" marker-end="url(#s-blu)"/>
+      <text x="457" y="141" text-anchor="middle">④ POST /mesh/sync</text>
+      <rect x="470" y="154" width="130" height="30" rx="5" fill="#E7F6FD"/>
+      <text x="535" y="167" text-anchor="middle">⑤ open · check · store once</text><text x="535" y="179" text-anchor="middle" fill="#5B6B75" font-size="9.5">sign RECEIVED</text>
+      <!-- 6 -->
+      <line x1="535" y1="200" x2="382" y2="200" stroke="#067647" stroke-width="2" marker-end="url(#s-grn)"/>
+      <text x="457" y="195" text-anchor="middle">⑥ receipt RECEIVED</text>
+      <!-- 7 -->
+      <line x1="537" y1="222" x2="693" y2="222" stroke="#004B88" stroke-width="2" marker-end="url(#s-blu)"/>
+      <text x="615" y="217" text-anchor="middle">⑦ on the board ≤ 5 s</text>
+      <rect x="630" y="230" width="130" height="30" rx="5" fill="#E7F6FD"/>
+      <text x="695" y="243" text-anchor="middle">⑧ coordinator assigns</text><text x="695" y="255" text-anchor="middle" fill="#5B6B75" font-size="9.5">suggested volunteer</text>
+      <line x1="693" y1="272" x2="537" y2="272" stroke="#004B88" stroke-width="2" marker-end="url(#s-blu)"/>
+      <text x="615" y="267" text-anchor="middle">sign ASSIGNED</text>
+      <!-- 9 -->
+      <line x1="535" y1="296" x2="382" y2="296" stroke="#067647" stroke-width="2" marker-end="url(#s-grn)"/>
+      <text x="457" y="291" text-anchor="middle">⑨ next sync: ASSIGNED</text>
+      <line x1="380" y1="322" x2="232" y2="322" stroke="#067647" stroke-width="2" marker-end="url(#s-grn)"/>
+      <text x="305" y="317" text-anchor="middle">⑩ receipt → B deletes its copy</text>
+      <line x1="230" y1="348" x2="82" y2="348" stroke="#067647" stroke-width="2" marker-end="url(#s-grn)"/>
+      <text x="155" y="343" text-anchor="middle">⑪ receipt → A</text>
+      <rect x="20" y="356" width="120" height="30" rx="5" fill="#ECFDF3"/>
+      <text x="80" y="369" text-anchor="middle" fill="#067647" font-weight="600">“team assigned”</text><text x="80" y="381" text-anchor="middle" fill="#5B6B75" font-size="9.5">verified offline</text>
+      <rect x="580" y="340" width="176" height="44" rx="5" fill="#FFFAEB"/>
+      <text x="668" y="355" text-anchor="middle">⑫ volunteer scans family QR</text>
+      <text x="668" y="368" text-anchor="middle" fill="#5B6B75" font-size="9.5">7-day check · stock −1 ·</text>
+      <text x="668" y="380" text-anchor="middle" fill="#5B6B75" font-size="9.5">DELIVERED receipt, same way back</text>
+    </g>
+  </svg>
+  <div class="figcap">Figure 2. One SOS, end to end. Any phone can be A, B or C; a phone that is itself online uploads directly. Phones find the platform on the hotspot by themselves.</div>
+
+  <div class="cols" style="margin-top:8px">
+    <div>
+      <h3>Security model</h3>
+      <ul>
+        <li><b>Confidential in transit:</b> sealed box (X25519 + XSalsa20-Poly1305) to the platform key. Relays read only id, kind, priority, expiry and hop count.</li>
+        <li><b>Integrity:</b> the sealed copy repeats id, priority and expiry; the server rejects an envelope whose header differs (“tampered”). The crypto box itself rejects any altered byte.</li>
+        <li><b>Authentic answers:</b> Ed25519-signed receipts; phones drop any receipt that fails verification.</li>
+        <li><b>Accounts and roles:</b> Argon2 password hashes, JWT, role checked on <i>every</i> route on the server (tested: 403 for forbidden roles).</li>
+        <li><b>Data minimisation:</b> no names, phone numbers or device ids anywhere; families are a hashed random token. Secrets live only in the server’s <code>.env</code>; the repo holds mock data only.</li>
+        <li><b>Abuse limits:</b> unique id, 8 hops, 48 h, 200-envelope store per phone, 64 KB frame cap, per-envelope validation. Remaining risk, honestly: the upload route is open by design (families have no accounts), so a flood of well-formed fake SOS is possible; rate limits and proof-of-work are next.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What a relay can read (measured)</h3>
+      <svg viewBox="0 0 360 150" width="100%" style="display:block">
+        <g font-size="10">
+          <text x="0" y="14" fill="#5B6B75">bytes on the wire</text>
+          <!-- scale: 0..600 B -> 96..336 px (0.4 px per byte) -->
+          <g stroke="#E3EAEE"><line x1="96" y1="22" x2="96" y2="118"/><line x1="136" y1="22" x2="136" y2="118"/><line x1="176" y1="22" x2="176" y2="118"/><line x1="216" y1="22" x2="216" y2="118"/><line x1="256" y1="22" x2="256" y2="118"/><line x1="296" y1="22" x2="296" y2="118"/><line x1="336" y1="22" x2="336" y2="118"/></g>
+          <g fill="#8A9AA4" text-anchor="middle"><text x="96" y="130">0</text><text x="136" y="130">100</text><text x="176" y="130">200</text><text x="216" y="130">300</text><text x="256" y="130">400</text><text x="296" y="130">500</text><text x="336" y="130">600</text></g>
+          <text x="0" y="42">SOS, no note</text>
+          <rect x="96" y="30" width="37.2" height="18" fill="#A3B1B9"/><rect x="133.2" y="30" width="132.8" height="18" fill="#D92D20"/>
+          <text x="270" y="43" font-weight="600">425</text>
+          <text x="0" y="70">SOS, 60-char note</text>
+          <rect x="96" y="58" width="37.2" height="18" fill="#A3B1B9"/><rect x="133.2" y="58" width="164.8" height="18" fill="#D92D20"/>
+          <text x="302" y="71" font-weight="600">505</text>
+          <text x="0" y="98">Signed receipt</text>
+          <rect x="96" y="86" width="72.4" height="18" fill="#067647"/>
+          <text x="172.4" y="99" font-weight="600">181</text>
+          <rect x="96" y="138" width="10" height="9" fill="#A3B1B9"/><text x="110" y="146">routing header (93 B, readable)</text>
+          <rect x="250" y="138" width="10" height="9" fill="#D92D20"/><text x="264" y="146">sealed: platform only</text>
+        </g>
+      </svg>
+      <div class="figcap">Figure 3. Sizes measured with the same libsodium sealing as the app (JSON on the wire, base64 body). A full inventory list for 200 SOS + 200 receipts is 15.8 KB.</div>
+
+      <h3>Robustness in the field</h3>
+      <ul>
+        <li><b>No message lost on a crash:</b> the queue is SQLite; an SOS is stored before anything is sent.</li>
+        <li><b>Duplicates are harmless:</b> stored once per phone and once on the server, wherever they arrive from.</li>
+        <li><b>Links handled automatically:</b> Bluetooth switched off and on, dropped links and long-running scans are handled by the app itself; Ferry Mode keeps relaying with the screen off, scanning gently on battery.</li>
+        <li><b>Graceful server faults:</b> a server error keeps every envelope on the phones for the next try; only a truly bad envelope is rejected.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="foot"><span>Nidaa (نداء) · Connected Relief · DevFest Algiers 2026</span><span>4 / 5</span></div>
+</section>
+
+<!-- ═════════════════════════════ PAGE 5 ═════════════════════════════ -->
+<section class="page">
+  <h2><span class="n">4</span>Impact model</h2>
+  <div class="chain">
+    <div class="card"><h4>Inputs</h4>Phones people already own · associations’ stock · volunteers and their skills · one laptop or server</div>
+    <div class="card"><h4>Activities</h4>SOS relayed offline · triage by priority · assignment by skill and distance · QR-checked deliveries · stock by lot</div>
+    <div class="card"><h4>Outputs</h4>Calls received with location · tasks assigned · deliveries recorded · duplicates blocked · expiring stock flagged</div>
+    <div class="card"><h4>Outcomes</h4>Cut-off families heard sooner · aid reaches those not yet served · less waste, fewer duplicate parcels</div>
+    <div class="card"><h4>Impact</h4>Lives and dignity protected; relief that is fair, traceable and trusted by donors and the state</div>
+  </div>
+
+  <div class="cols" style="margin-top:8px">
+    <div>
+      <h3>Who benefits</h3>
+      <ul>
+        <li><b>Cut-off families:</b> a way to be heard with no network, and the reassurance that help is coming.</li>
+        <li><b>Associations:</b> no parcel given twice to one family while another waits; surplus seen before it expires.</li>
+        <li><b>Civil Protection and coordinators:</b> one map of needs, ranked, with the nearest capable volunteer already suggested.</li>
+        <li><b>Volunteers:</b> tasks that match their skill; doctors sent where medicine is needed.</li>
+        <li><b>Donors and authorities:</b> numbers they can trust, with no personal data exposed.</li>
+      </ul>
+      <h3>How it lasts</h3>
+      <ul>
+        <li><b>Almost no running cost:</b> no SMS fees, no special hardware, no paid cloud; one laptop runs a field deployment.</li>
+        <li><b>Open source</b>, hosted by a neutral body (Civil Protection or a federation of associations); associations join for free.</li>
+        <li><b>Grows by itself:</b> each phone can give the app to the next, offline; families need no account or training beyond 3 taps.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>How we measure it (from the platform’s own data)</h3>
+      <table>
+        <tr><th>Indicator</th><th>Source in Nidaa</th></tr>
+        <tr><td>Time from SOS to “received” and to “assigned”</td><td>SOS creation time vs. signed receipt times</td></tr>
+        <tr><td>Share of SOS that arrived through relays, average hops</td><td>hop count on every request (statistics page)</td></tr>
+        <tr><td>Duplicate parcels prevented</td><td>7-day check warnings minus overrides</td></tr>
+        <tr><td>Families served / families who asked but were never served</td><td>deliveries vs. households from SOS</td></tr>
+        <tr><td>Stock saved from expiry</td><td>expiring lots flagged vs. lots delivered before expiry</td></tr>
+        <tr><td>Volunteers used to their skill</td><td>assignments with skill match</td></tr>
+      </table>
+      <p class="small muted" style="margin-top:4px">Pilot targets are set with partners before the pilot starts; we will publish the baseline and the results.</p>
+    </div>
+  </div>
+
+  <h2 style="margin-top:8px"><span class="n">5</span>Launch plan in Algeria</h2>
+  <svg viewBox="0 0 760 132" width="100%" style="display:block">
+    <g font-size="10.5">
+      <g fill="#5B6B75" text-anchor="middle" font-weight="600">
+        <text x="243" y="12">Month 1</text><text x="333" y="12">Month 2</text><text x="423" y="12">Month 3</text><text x="513" y="12">Month 4</text><text x="603" y="12">Month 5</text><text x="693" y="12">Month 6</text>
+      </g>
+      <g stroke="#E3EAEE"><line x1="198" y1="18" x2="198" y2="130"/><line x1="288" y1="18" x2="288" y2="130"/><line x1="378" y1="18" x2="378" y2="130"/><line x1="468" y1="18" x2="468" y2="130"/><line x1="558" y1="18" x2="558" y2="130"/><line x1="648" y1="18" x2="648" y2="130"/><line x1="738" y1="18" x2="738" y2="130"/></g>
+      <text x="0" y="33">Field interviews &amp; needs</text><rect x="198" y="22" width="90" height="15" rx="4" fill="#00A896"/>
+      <text x="0" y="51">Data-protection review (Law 18-07)</text><rect x="243" y="40" width="90" height="15" rx="4" fill="#5B6B75"/>
+      <text x="0" y="69">Pilot set-up, volunteer training</text><rect x="288" y="58" width="90" height="15" rx="4" fill="#004B88"/>
+      <text x="0" y="87">Drill: simulated cut-off village</text><rect x="378" y="76" width="45" height="15" rx="4" fill="#D92D20"/>
+      <text x="0" y="105">Live pilot · measure indicators</text><rect x="423" y="94" width="225" height="15" rx="4" fill="#B54708"/>
+      <text x="0" y="123">Review, then next wilayas</text><rect x="648" y="112" width="90" height="15" rx="4" fill="#067647"/>
+    </g>
+  </svg>
+  <div class="cols" style="margin-top:6px">
+    <div>
+      <p><b>First pilot:</b> one wilaya exposed to earthquakes and floods (Boumerdès is our first candidate), with the
+         wilaya’s Civil Protection unit, two to three local associations and their volunteers. The platform runs on a
+         laptop at the coordination point, as in our demo. The drill cuts a village off on purpose and measures how
+         fast SOS reach the board and receipts reach families.</p>
+      <p><b>Next steps:</b> SMS as an extra exit where a weak network survives; long-range radio gateways for wide
+         areas; French and Tamazight; integration with Civil Protection’s operations room; Play Store and offline
+         distribution of the app.</p>
+    </div>
+    <div class="fill">
+      <p style="margin-bottom:4px"><b>Field input (team to complete before submitting):</b> who we spoke to
+         (Civil Protection, associations such as the Algerian Red Crescent’s local committee, volunteers), what they
+         told us they need, and what we changed because of it. The brief asks for real conversations; we will not
+         invent them.</p>
+      <p class="small" style="margin:0">Current limits, stated plainly: Android only; Bluetooth range is tens of metres,
+         so the mesh needs people moving or phones spread out; the platform is one server in the pilot.</p>
+    </div>
+  </div>
+
+  <div class="foot"><span>Nidaa (نداء) · Connected Relief · DevFest Algiers 2026 · all data shown is mock</span><span>5 / 5</span></div>
+</section>
+
+</body>
+</html>
