@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import 'package:sodium_libs/sodium_libs.dart';
 import 'crypto/nidaa_crypto.dart';
 import 'data/mesh_db.dart';
@@ -9,6 +8,9 @@ import 'mesh/gateway_sync.dart';
 import 'mesh/mesh_sync_engine.dart';
 import 'mesh/p2p_controller.dart';
 import 'mesh/sos_sender.dart';
+import 'ui/family_qr_screen.dart';
+import 'ui/mesh_gateway_screen.dart';
+import 'ui/sos_wizard_screens.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,14 +25,19 @@ class NidaaApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Nidaa (نداء) Mesh',
+      title: 'نداء',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
+        scaffoldBackgroundColor: const Color(0xFFF4F6F9),
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFB71C1C),
+          seedColor: const Color(0xFF0A4B78),
           brightness: Brightness.light,
         ),
         useMaterial3: true,
+      ),
+      builder: (context, child) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: child ?? const SizedBox.shrink(),
       ),
       home: NidaaHomeScreen(runtimeBuilder: runtimeBuilder),
     );
@@ -115,26 +122,15 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
   NidaaRuntime? _runtime;
   String? _initError;
 
-  String _category = 'MED';
-  int _severity = 3;
-  int _peopleCount = 1;
-  String _condition = 'NONE';
-  int _accuracyMeters = 15;
-  int _fixAgeSeconds = 0;
-
-  final _noteCtrl = TextEditingController();
-  final _latCtrl = TextEditingController(text: '36.71312');
-  final _lonCtrl = TextEditingController(text: '3.17934');
-  final _serverUrlCtrl = TextEditingController(
-    text: GatewaySync.defaultApiBaseUrl,
-  );
-
   String _householdToken = '';
   List<Map<String, dynamic>> _myRequests = const [];
   ({int relayedSos, int receipts}) _ferryCounters = (relayedSos: 0, receipts: 0);
-  bool _isSyncing = false;
-  bool _isLocating = false;
-  String _gatewaySummary = 'Not synced yet';
+  bool _hasInternet = false;
+
+  double _lastLat = 36.71312;
+  double _lastLon = 3.17934;
+  int _lastAcc = 15;
+  int _lastAge = 0;
 
   @override
   void initState() {
@@ -144,35 +140,26 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
 
   Future<void> _initRuntime() async {
     try {
-      NidaaRuntime rt;
-      if (widget.runtimeBuilder != null) {
-        rt = await widget.runtimeBuilder!();
-      } else {
-        rt = await NidaaRuntime.createDefault(
-          onStateChanged: () {
-            if (mounted) unawaited(_refreshDbState());
-          },
-        );
-      }
+      final rt = widget.runtimeBuilder != null
+          ? await widget.runtimeBuilder!()
+          : await NidaaRuntime.createDefault(
+              onStateChanged: () {
+                if (mounted) unawaited(_refreshDbState());
+              },
+            );
 
       if (!mounted) {
         rt.dispose();
         return;
       }
-
-      _serverUrlCtrl.text = rt.gatewaySync.apiBaseUrl;
-      setState(() {
-        _runtime = rt;
-      });
+      setState(() => _runtime = rt);
       await _refreshDbState();
       if (widget.runtimeBuilder == null) {
-        unawaited(_refreshGps());
+        unawaited(_fetchGpsFix());
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _initError = e.toString();
-      });
+      setState(() => _initError = e.toString());
     }
   }
 
@@ -182,20 +169,20 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
     final token = await rt.db.getOrCreateHouseholdToken();
     final requests = await rt.db.getMyRequests();
     final counters = await rt.db.getFerryCounters();
+    final online = await rt.gatewaySync.hasInternet();
     if (!mounted) return;
     setState(() {
       _householdToken = token;
       _myRequests = requests;
       _ferryCounters = counters;
+      _hasInternet = online;
     });
   }
 
-  Future<void> _refreshGps() async {
-    if (_isLocating) return;
-    setState(() => _isLocating = true);
+  Future<({double lat, double lon, int acc, int age})?> _fetchGpsFix() async {
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
-      if (!enabled) return;
+      if (!enabled) return null;
 
       var perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied) {
@@ -203,7 +190,7 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
       }
       if (perm == LocationPermission.denied ||
           perm == LocationPermission.deniedForever) {
-        return;
+        return null;
       }
 
       Position? pos;
@@ -217,91 +204,172 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
       } catch (_) {
         pos = await Geolocator.getLastKnownPosition();
       }
+      if (pos == null) return null;
 
-      if (pos != null && mounted) {
-        final age = DateTime.now().difference(pos.timestamp).inSeconds;
+      final age = DateTime.now().difference(pos.timestamp).inSeconds;
+      final fix = (
+        lat: pos.latitude,
+        lon: pos.longitude,
+        acc: pos.accuracy.round(),
+        age: age < 0 ? 0 : age,
+      );
+      if (mounted) {
         setState(() {
-          _latCtrl.text = pos!.latitude.toStringAsFixed(5);
-          _lonCtrl.text = pos.longitude.toStringAsFixed(5);
-          _accuracyMeters = pos.accuracy.round();
-          _fixAgeSeconds = age < 0 ? 0 : age;
+          _lastLat = fix.lat;
+          _lastLon = fix.lon;
+          _lastAcc = fix.acc;
+          _lastAge = fix.age;
         });
       }
+      return fix;
     } catch (_) {
-      // Fallback to manual / last-known coordinates when indoors or in tests
-    } finally {
-      if (mounted) setState(() => _isLocating = false);
+      return null;
     }
   }
 
-  Future<void> _handleSendSos() async {
+  Future<void> _openSosWizard() async {
     final rt = _runtime;
     if (rt == null) return;
-
-    final lat = double.tryParse(_latCtrl.text.trim()) ?? 0.0;
-    final lon = double.tryParse(_lonCtrl.text.trim()) ?? 0.0;
-    final note = _noteCtrl.text.trim();
-    final truncatedNote = note.length > 60 ? note.substring(0, 60) : note;
-
-    await sendSos(
-      meshDb: rt.db,
-      nidaaCrypto: rt.crypto,
-      gatewaySync: rt.gatewaySync,
-      category: _category,
-      severity: _severity,
-      peopleCount: _peopleCount,
-      condition: _condition,
-      note: truncatedNote,
-      lat: lat,
-      lon: lon,
-      accuracyMeters: _accuracyMeters,
-      fixAgeSeconds: _fixAgeSeconds,
+    await Navigator.of(context).push(
+      MaterialPageRoute<bool>(
+        builder: (_) => SosWizardScreen(
+          initialLat: _lastLat,
+          initialLon: _lastLon,
+          initialAccuracyMeters: _lastAcc,
+          initialFixAgeSeconds: _lastAge,
+          onRefreshGps: _fetchGpsFix,
+          onSubmitSos: (draft) async {
+            await sendSos(
+              meshDb: rt.db,
+              nidaaCrypto: rt.crypto,
+              gatewaySync: rt.gatewaySync,
+              category: draft.category,
+              severity: draft.severity,
+              peopleCount: draft.peopleCount,
+              condition: draft.condition,
+              note: draft.note,
+              lat: draft.lat,
+              lon: draft.lon,
+              accuracyMeters: draft.accuracyMeters,
+              fixAgeSeconds: draft.fixAgeSeconds,
+            );
+            await _refreshDbState();
+          },
+        ),
+      ),
     );
-
     await _refreshDbState();
+  }
+
+  Future<void> _openFamilyQr() async {
+    if (_householdToken.isEmpty) await _refreshDbState();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('SOS sealed & saved locally (internet checked, ready for P2P)'),
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FamilyQrScreen(householdToken: _householdToken),
       ),
     );
   }
 
-  Future<void> _handleGatewaySync() async {
+  Future<void> _openMeshGateway() async {
     final rt = _runtime;
-    if (rt == null || _isSyncing) return;
+    if (rt == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MeshGatewayScreen(
+          db: rt.db,
+          p2p: rt.p2p,
+          gatewaySync: rt.gatewaySync,
+          initialCounters: _ferryCounters,
+          onDbChanged: _refreshDbState,
+        ),
+      ),
+    );
+    await _refreshDbState();
+  }
 
-    setState(() {
-      _isSyncing = true;
-      _gatewaySummary = 'Syncing with FastAPI...';
-    });
-
-    try {
-      final result = await rt.gatewaySync.syncWithServer();
-      await _refreshDbState();
-      if (!mounted) return;
-      setState(() {
-        _gatewaySummary =
-            'Uploaded ${result.uploaded} • Downloaded ${result.newReceipts} receipts';
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _gatewaySummary = 'Sync error: $e';
-      });
-    } finally {
-      if (mounted) {
-        setState(() => _isSyncing = false);
-      }
-    }
+  void _openRequestsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFFF4F6F9),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'نداءاتي المرسلة (${_myRequests.length})',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _myRequests.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final row = _myRequests[i];
+                    final status = row['my_status'] as String? ?? 'QUEUED';
+                    final id = row['id'] as String? ?? '';
+                    final shortId = id.length > 6 ? id.substring(0, 6) : id;
+                    return Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: const Color(0xFFEFF6FF),
+                            foregroundColor: const Color(0xFF0A4B78),
+                            child: Text('P${row['p']}'),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _statusTitle(status),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                Text(
+                                  '#$shortId • قفزات: ${row['h']}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF64748B),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
-    _noteCtrl.dispose();
-    _latCtrl.dispose();
-    _lonCtrl.dispose();
-    _serverUrlCtrl.dispose();
     _runtime?.dispose();
     super.dispose();
   }
@@ -311,11 +379,10 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
     final rt = _runtime;
     if (_initError != null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Nidaa (نداء) Mesh')),
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('Initialization error:\n$_initError'),
+            child: Text('خطأ في التشغيل:\n$_initError'),
           ),
         ),
       );
@@ -330,68 +397,25 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
     return ListenableBuilder(
       listenable: rt.p2p,
       builder: (context, _) {
-        return DefaultTabController(
-          length: 3,
-          child: Scaffold(
-            appBar: AppBar(
-              title: const Text('Nidaa (نداء) Mesh'),
-              actions: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: DropdownButton<DemoRole>(
-                    value: rt.p2p.role,
-                    underline: const SizedBox.shrink(),
-                    onChanged: (role) {
-                      if (role != null) unawaited(rt.p2p.setRole(role));
-                    },
-                    items: const [
-                      DropdownMenuItem(
-                        value: DemoRole.free,
-                        child: Text('Free Mode'),
-                      ),
-                      DropdownMenuItem(
-                        value: DemoRole.phoneA,
-                        child: Text('Phone A (Victim)'),
-                      ),
-                      DropdownMenuItem(
-                        value: DemoRole.phoneB,
-                        child: Text('Phone B (Ferry)'),
-                      ),
-                      DropdownMenuItem(
-                        value: DemoRole.phoneC,
-                        child: Text('Phone C (Gateway)'),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              bottom: const TabBar(
-                tabs: [
-                  Tab(icon: Icon(Icons.sos), text: 'Send SOS'),
-                  Tab(icon: Icon(Icons.qr_code_2), text: 'My SOS & QR'),
-                  Tab(icon: Icon(Icons.hub_outlined), text: 'Ferry & Gateway'),
+        final hasActiveSos = _myRequests.isNotEmpty;
+        return Scaffold(
+          backgroundColor: const Color(0xFFF4F6F9),
+          body: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+              child: Column(
+                children: [
+                  _buildTopBar(rt),
+                  if (hasActiveSos) ...[
+                    const SizedBox(height: 16),
+                    _buildActiveSosCard(_myRequests.first),
+                  ],
+                  const Spacer(),
+                  _buildSosHeroButton(hasActiveSos),
+                  const Spacer(),
+                  _buildBottomActions(),
                 ],
               ),
-            ),
-            body: Column(
-              children: [
-                _FerryStatusBanner(
-                  relayedSos: _ferryCounters.relayedSos,
-                  receipts: _ferryCounters.receipts,
-                  myCount: _myRequests.length,
-                  p2pStatus: rt.p2p.statusMessage,
-                  gatewaySummary: _gatewaySummary,
-                ),
-                Expanded(
-                  child: TabBarView(
-                    children: [
-                      _buildSosTab(),
-                      _buildMyRequestsTab(),
-                      _buildFerryGatewayTab(rt),
-                    ],
-                  ),
-                ),
-              ],
             ),
           ),
         );
@@ -399,447 +423,349 @@ class _NidaaHomeScreenState extends State<NidaaHomeScreen> {
     );
   }
 
-  Widget _buildSosTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
+  Widget _buildTopBar(NidaaRuntime rt) {
+    return Row(
       children: [
-        DropdownButtonFormField<String>(
-          initialValue: _category,
-          decoration: const InputDecoration(
-            labelText: 'Category',
-            border: OutlineInputBorder(),
+        Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F766E),
+            borderRadius: BorderRadius.circular(10),
           ),
-          items: const [
-            DropdownMenuItem(value: 'MED', child: Text('MED — Medical')),
-            DropdownMenuItem(value: 'WAT', child: Text('WAT — Water')),
-            DropdownMenuItem(value: 'FOD', child: Text('FOD — Food')),
-            DropdownMenuItem(value: 'SHL', child: Text('SHL — Shelter')),
-          ],
-          onChanged: (v) => setState(() => _category = v ?? 'MED'),
+          child: const Icon(Icons.spa_outlined, color: Colors.white, size: 20),
         ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<int>(
-                initialValue: _severity,
-                decoration: const InputDecoration(
-                  labelText: 'Severity (Priority)',
-                  border: OutlineInputBorder(),
-                ),
-                items: const [
-                  DropdownMenuItem(value: 3, child: Text('3 - Life-threatening (P1)')),
-                  DropdownMenuItem(value: 2, child: Text('2 - Serious (P2)')),
-                  DropdownMenuItem(value: 1, child: Text('1 - Low (P3)')),
-                ],
-                onChanged: (v) => setState(() => _severity = v ?? 3),
-              ),
-            ),
-            const SizedBox(width: 12),
-            SizedBox(
-              width: 110,
-              child: DropdownButtonFormField<int>(
-                initialValue: _peopleCount,
-                decoration: const InputDecoration(
-                  labelText: 'People',
-                  border: OutlineInputBorder(),
-                ),
-                items: List.generate(
-                  50,
-                  (i) => DropdownMenuItem(value: i + 1, child: Text('${i + 1}')),
-                ),
-                onChanged: (v) => setState(() => _peopleCount = v ?? 1),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          initialValue: _condition,
-          decoration: const InputDecoration(
-            labelText: 'Condition',
-            border: OutlineInputBorder(),
-          ),
-          items: const [
-            DropdownMenuItem(value: 'NONE', child: Text('NONE')),
-            DropdownMenuItem(value: 'INJURED', child: Text('INJURED')),
-            DropdownMenuItem(value: 'ILL', child: Text('ILL')),
-            DropdownMenuItem(value: 'TRAPPED', child: Text('TRAPPED')),
-          ],
-          onChanged: (v) => setState(() => _condition = v ?? 'NONE'),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _noteCtrl,
-          maxLength: 60,
-          maxLines: 2,
-          decoration: const InputDecoration(
-            labelText: 'Short Note (encrypted, max 60 chars)',
-            border: OutlineInputBorder(),
+        const SizedBox(width: 8),
+        const Text(
+          'نداء',
+          style: TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.w800,
+            color: Color(0xFF0F172A),
           ),
         ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _latCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                  signed: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Latitude',
-                  border: OutlineInputBorder(),
-                ),
-              ),
+        const Spacer(),
+        InkWell(
+          onTap: _openMeshGateway,
+          borderRadius: BorderRadius.circular(20),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextField(
-                controller: _lonCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                  signed: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Longitude',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filledTonal(
-              tooltip: 'Refresh GPS',
-              onPressed: _isLocating ? null : _refreshGps,
-              icon: _isLocating
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.my_location),
-            ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: Text(
-            'GPS accuracy: ${_accuracyMeters}m • Fix age: ${_fixAgeSeconds}s',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: _handleSendSos,
-          icon: const Icon(Icons.sos),
-          label: const Text('Send SOS (Internet First → Offline P2P)'),
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(50),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMyRequestsTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'Household Token QR (Zero PII)',
-                  style: TextStyle(fontWeight: FontWeight.w600),
+                Icon(
+                  _hasInternet ? Icons.wifi : Icons.wifi_off,
+                  size: 14,
+                  color: _hasInternet
+                      ? const Color(0xFF15803D)
+                      : const Color(0xFF64748B),
                 ),
-                const SizedBox(height: 10),
-                if (_householdToken.isNotEmpty)
-                  QrImageView(
-                    data: _householdToken,
-                    version: QrVersions.auto,
-                    size: 160,
-                    backgroundColor: Colors.white,
-                  ),
-                const SizedBox(height: 8),
-                SelectableText(
-                  _householdToken,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text(
-          'My Sent SOS Requests (${_myRequests.length})',
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
-        const SizedBox(height: 8),
-        if (_myRequests.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('No SOS sent from this phone yet.'),
-            ),
-          )
-        else
-          ..._myRequests.map((row) {
-            final status = row['my_status'] as String? ?? 'QUEUED';
-            final id = row['id'] as String? ?? '';
-            final shortId = id.length > 8 ? id.substring(0, 8) : id;
-            final label = switch (status) {
-              'RECEIVED' => 'RECEIVED — وصل للسيرفر',
-              'ASSIGNED' => 'ASSIGNED — تم الاستلام — الفريق في الطريق',
-              'DELIVERED' => 'DELIVERED — تم التسليم',
-              _ => 'QUEUED — في انتظار الإرسال',
-            };
-            return Card(
-              child: ListTile(
-                leading: CircleAvatar(
-                  child: Text('P${row['p']}'),
-                ),
-                title: Text('SOS $shortId… • $status'),
-                subtitle: Text('$label\nHops: ${row['h']}'),
-                isThreeLine: true,
-              ),
-            );
-          }),
-      ],
-    );
-  }
-
-  Widget _buildFerryGatewayTab(NidaaRuntime rt) {
-    final p2p = rt.p2p;
-    final isHostRole = p2p.role == DemoRole.phoneB;
-
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          color: Theme.of(context).colorScheme.primaryContainer,
-          child: ListTile(
-            leading: const Icon(Icons.local_shipping_outlined),
-            title: Text(
-              'Carrying ${_ferryCounters.relayedSos} sealed SOS • ${_ferryCounters.receipts} receipts',
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            subtitle: Text('Role: ${p2p.role.name} • ${p2p.statusMessage}'),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'P2P Transport',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 8),
-                SegmentedButton<P2pTransportMode>(
-                  segments: const [
-                    ButtonSegment(
-                      value: P2pTransportMode.wifiDirect,
-                      icon: Icon(Icons.wifi_tethering),
-                      label: Text('Wi-Fi Direct'),
-                    ),
-                    ButtonSegment(
-                      value: P2pTransportMode.bluetooth,
-                      icon: Icon(Icons.bluetooth),
-                      label: Text('Bluetooth'),
-                    ),
-                  ],
-                  selected: {p2p.transportMode},
-                  onSelectionChanged: (selection) {
-                    unawaited(p2p.setTransportMode(selection.first));
-                  },
-                ),
-                const SizedBox(height: 12),
-                if (p2p.transportMode == P2pTransportMode.bluetooth) ...[
-                  FilledButton.icon(
-                    onPressed: p2p.isScanning ? p2p.stopScan : p2p.startScan,
-                    icon: Icon(
-                      p2p.isScanning ? Icons.bluetooth_connected : Icons.bluetooth,
-                    ),
-                    label: Text(
-                      p2p.isScanning
-                          ? 'Stop Bluetooth Mesh (${p2p.connectedClientCount} peers)'
-                          : 'Start Bluetooth Mesh',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (p2p.discoveredPeers.isEmpty)
-                    const Text(
-                      'No Bluetooth peers connected yet. Ensure Bluetooth & Location are ON.',
-                    )
-                  else
-                    ...p2p.discoveredPeers.map(
-                      (peer) => ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.bluetooth_connected, color: Colors.blue),
-                        title: Text(peer.name),
-                        subtitle: Text('RFCOMM link (${peer.address})'),
-                      ),
-                    ),
-                ] else ...[
-                  Text(
-                    isHostRole
-                        ? 'Phone B (Ferry Host — Wi-Fi Direct Group)'
-                        : 'Wi-Fi Direct / BLE Peer Discovery',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 8),
-                  if (isHostRole)
-                    FilledButton.icon(
-                      onPressed: p2p.isHosting ? p2p.stopHost : p2p.startHost,
-                      icon: Icon(p2p.isHosting ? Icons.stop : Icons.wifi_tethering),
-                      label: Text(
-                        p2p.isHosting
-                            ? 'Stop Ferry Group (${p2p.connectedClientCount} clients)'
-                            : 'Start Ferry Group (Phone B)',
-                      ),
-                    )
-                  else ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: p2p.isScanning ? p2p.stopScan : p2p.startScan,
-                            icon: Icon(
-                              p2p.isScanning ? Icons.stop : Icons.search,
-                            ),
-                            label: Text(
-                              p2p.isScanning ? 'Stop Scan' : 'Scan for Ferry',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        if (p2p.isConnectedToHost)
-                          OutlinedButton.icon(
-                            onPressed: p2p.disconnectClient,
-                            icon: const Icon(Icons.link_off),
-                            label: const Text('Disconnect'),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    if (p2p.discoveredPeers.isEmpty)
-                      const Text('No peers found yet. Ensure Location Services are ON.')
-                    else
-                      ...p2p.discoveredPeers.map(
-                        (peer) => ListTile(
-                          dense: true,
-                          title: Text(peer.name),
-                          subtitle: Text(peer.address),
-                          trailing: ElevatedButton(
-                            onPressed: () => p2p.connectPeer(peer),
-                            child: const Text('Connect'),
-                          ),
-                        ),
-                      ),
-                  ],
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Gateway Upload (FastAPI /api/v1/mesh/sync)',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _serverUrlCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'FastAPI Base URL (laptop hotspot IP)',
-                    hintText: 'http://192.168.1.42:8000',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (v) {
-                    rt.gatewaySync.apiBaseUrl = v.trim();
-                    unawaited(rt.db.setApiBaseUrl(v));
-                  },
-                ),
-                const SizedBox(height: 10),
-                FilledButton.icon(
-                  onPressed: _isSyncing ? null : _handleGatewaySync,
-                  icon: const Icon(Icons.cloud_upload_outlined),
-                  label: Text(
-                    _isSyncing ? 'Syncing…' : 'مزامنة الآن / Sync Now',
-                  ),
-                ),
-                const SizedBox(height: 6),
+                const SizedBox(width: 6),
                 Text(
-                  _gatewaySummary,
-                  style: Theme.of(context).textTheme.bodySmall,
+                  _hasInternet ? 'متصل' : 'بدون شبكة',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _hasInternet
+                        ? const Color(0xFF15803D)
+                        : const Color(0xFF475569),
+                  ),
                 ),
+                if (_ferryCounters.relayedSos > 0 ||
+                    _ferryCounters.receipts > 0) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${_ferryCounters.relayedSos}/${_ferryCounters.receipts}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0A4B78),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        if (p2p.logs.isNotEmpty) ...[
-          Text('P2P Log', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 4),
-          ...p2p.logs.map(
-            (line) => Text(
-              line,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-            ),
-          ),
-        ],
       ],
     );
   }
+
+  Widget _buildActiveSosCard(Map<String, dynamic> latest) {
+    final status = latest['my_status'] as String? ?? 'QUEUED';
+    final step = _statusStep(status);
+    final isAssigned = status == 'ASSIGNED' || status == 'DELIVERED';
+
+    return InkWell(
+      onTap: _openRequestsSheet,
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFE2E8F0)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: isAssigned
+                        ? const Color(0xFFDCFCE7)
+                        : const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    isAssigned
+                        ? Icons.local_shipping_outlined
+                        : Icons.cell_tower,
+                    size: 18,
+                    color: isAssigned
+                        ? const Color(0xFF15803D)
+                        : const Color(0xFF0A4B78),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _statusTitle(status),
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                      Text(
+                        'نداءاتك: ${_myRequests.length} • اضغط للتفاصيل',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF64748B),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_left, color: Color(0xFF94A3B8)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: List.generate(4, (i) {
+                final active = i < step;
+                return Expanded(
+                  child: Container(
+                    height: 5,
+                    margin: EdgeInsets.only(left: i == 3 ? 0 : 5),
+                    decoration: BoxDecoration(
+                      color: active
+                          ? (isAssigned
+                              ? const Color(0xFF15803D)
+                              : const Color(0xFF0A4B78))
+                          : const Color(0xFFE2E8F0),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSosHeroButton(bool hasActiveSos) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        GestureDetector(
+          onTap: _openSosWizard,
+          child: Container(
+            width: 224,
+            height: 224,
+            decoration: const BoxDecoration(
+              color: Color(0xFFFEF2F2),
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Container(
+              width: 184,
+              height: 184,
+              decoration: const BoxDecoration(
+                color: Color(0xFFFEE2E2),
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Container(
+                width: 146,
+                height: 146,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFD32F2F),
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFD32F2F).withValues(alpha: 0.28),
+                      blurRadius: 20,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.notifications_active_outlined,
+                      color: Colors.white,
+                      size: 32,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      hasActiveSos ? 'نداء جديد' : 'نداء',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        Text(
+          hasActiveSos ? 'لحاجة أخرى، أرسل نداءً جديداً' : 'اضغط لطلب المساعدة',
+          style: const TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF0F172A),
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'يُحفظ نداؤك ويُرسل تلقائياً عبر الهواتف القريبة',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBottomActions() {
+    return Row(
+      children: [
+        Expanded(
+          child: _BottomActionTile(
+            icon: Icons.qr_code_2,
+            label: 'رمز أسرتي',
+            onTap: _openFamilyQr,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _BottomActionTile(
+            icon: Icons.hub_outlined,
+            label: 'المناولة والمزامنة',
+            badge: (_ferryCounters.relayedSos > 0 ||
+                    _ferryCounters.receipts > 0)
+                ? '${_ferryCounters.relayedSos} نداء • ${_ferryCounters.receipts} إشعار'
+                : null,
+            onTap: _openMeshGateway,
+          ),
+        ),
+      ],
+    );
+  }
+
+  static int _statusStep(String status) => switch (status) {
+        'RECEIVED' => 3,
+        'ASSIGNED' || 'DELIVERED' => 4,
+        _ => 2,
+      };
+
+  static String _statusTitle(String status) => switch (status) {
+        'RECEIVED' => 'وصل إلى اللجنة',
+        'ASSIGNED' => 'فريق في الطريق',
+        'DELIVERED' => 'تم التسليم',
+        _ => 'يتنقل عبر الهواتف',
+      };
 }
 
-class _FerryStatusBanner extends StatelessWidget {
-  final int relayedSos;
-  final int receipts;
-  final int myCount;
-  final String p2pStatus;
-  final String gatewaySummary;
+class _BottomActionTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String? badge;
+  final VoidCallback onTap;
 
-  const _FerryStatusBanner({
-    required this.relayedSos,
-    required this.receipts,
-    required this.myCount,
-    required this.p2pStatus,
-    required this.gatewaySummary,
+  const _BottomActionTile({
+    required this.icon,
+    required this.label,
+    this.badge,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Carrying $relayedSos sealed SOS • $receipts receipts • My SOS: $myCount',
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            'P2P: $p2pStatus | Gateway: $gatewaySummary',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: const Color(0xFFE2E8F0)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: const Color(0xFF0A4B78), size: 24),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF0F172A),
+              ),
+            ),
+            if (badge != null) ...[
+              const SizedBox(height: 2),
+              Text(
+                badge!,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

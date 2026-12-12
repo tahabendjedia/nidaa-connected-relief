@@ -25,7 +25,7 @@ class _FakeP2pController extends P2pTransportController {
   @override
   int get connectedClientCount => 0;
   @override
-  String get statusMessage => 'Idle (test)';
+  String get statusMessage => 'جاهز للاختبار';
   @override
   List<DiscoveredPeer> get discoveredPeers => const [];
   @override
@@ -56,7 +56,8 @@ class _FakeP2pController extends P2pTransportController {
 }
 
 void main() {
-  testWidgets('NidaaApp seals SOS locally when offline', (tester) async {
+  testWidgets('Arabic RTL minimal SOS wizard saves SOS locally when offline',
+      (tester) async {
     sqfliteFfiInit();
     final sodium = await SodiumInit.init(
       () => DynamicLibrary.open('/usr/lib/x86_64-linux-gnu/libsodium.so.23'),
@@ -97,15 +98,32 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    expect(find.text('Nidaa (نداء) Mesh'), findsOneWidget);
-    final sendBtn = find.text('Send SOS (Internet First → Offline P2P)');
-    expect(sendBtn, findsOneWidget);
+    // M0-02 Home screen
+    expect(find.text('اضغط لطلب المساعدة'), findsOneWidget);
+    expect(find.text('رمز أسرتي'), findsOneWidget);
+    expect(find.text('المناولة والمزامنة'), findsOneWidget);
 
-    await tester.ensureVisible(sendBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(sendBtn);
+    // Tap hero SOS button -> M0-03 Need step
+    await tester.tap(find.text('نداء').last);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('My SOS: 1'), findsOneWidget);
+    expect(find.text('ما الذي تحتاجه؟'), findsOneWidget);
+    await tester.tap(find.text('إسعاف'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('التالي'));
+    await tester.pumpAndSettle();
+
+    // M0-04 Details step -> submit SOS
+    expect(find.text('تفاصيل قليلة'), findsOneWidget);
+    await tester.tap(find.text('إرسال النداء'));
+    await tester.pumpAndSettle();
+
+    // M0-05 Saved confirmation -> return to M0-06 Home with active SOS
+    expect(find.text('حُفظ نداؤك'), findsOneWidget);
+    await tester.tap(find.text('العودة إلى الرئيسية'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('نداء جديد'), findsOneWidget);
+    expect(find.textContaining('نداءاتك: 1'), findsOneWidget);
   });
 }
