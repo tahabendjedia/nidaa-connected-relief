@@ -2,3 +2,12 @@
 .venv/
 __pycache__/
 *.py[cod]
+
+# Release builds are shared by file, never committed
+*.apk
+
+# Local demo database (SQLite)
+backend/data/
+
+# Phone traffic log written by backend/scripts/sync_monitor.py
+sync_monitor.jsonl

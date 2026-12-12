@@ -36,8 +36,8 @@ function AssociationSheet({ assoc, onClose, onSaved }: { assoc: Association | 'n
   }, [assoc])
 
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF(p => ({ ...p, [k]: v }))
-  // The backend on main requires coordinates for a new association.
-  const needsLocation = !CAN.editAssociations
+  // The backend requires coordinates for a new association.
+  const needsLocation = !editing
   const valid = f.name.trim() && f.wilaya.trim() && (!needsLocation || (numOrNull(f.lat) != null && numOrNull(f.lon) != null))
 
   async function save() {

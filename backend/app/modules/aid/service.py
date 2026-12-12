@@ -23,10 +23,62 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
     t_hash = hash_household_token(payload.hh_token)
     hh = family_repository.get_or_create_household(db, t_hash, members_count=1)
 
+    # Linked SOS: it must be this family's, and the deliverer must be the one
+    # it was assigned to (volunteer) or from the assigned association.
+    req = None
+    if payload.request_id is not None:
+        req = sos_repository.get_by_message_id(db, payload.request_id)
+        if not req:
+            raise HTTPException(status_code=404, detail="Request not found")
+        if req.household_id != hh.id:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "HOUSEHOLD_MISMATCH", "message": "This SOS belongs to another household."},
+            )
+        if (
+            user.role == "VOLUNTEER"
+            and req.assigned_user_id is not None
+            and req.assigned_user_id != user.id
+        ):
+            raise HTTPException(status_code=403, detail="This SOS is assigned to another volunteer")
+        if (
+            user.role == "ASSOCIATION"
+            and req.assigned_association_id is not None
+            and req.assigned_association_id != user.association_id
+        ):
+            raise HTTPException(status_code=403, detail="This SOS is assigned to another association")
+
+    # Stock to take: one chosen lot, or the earliest-expiring lots (FEFO).
+    today = date.today()
+    lots = []
+    if payload.use_stock:
+        if payload.inventory_item_id is not None:
+            lot = inventory_repository.get_by_id(db, payload.inventory_item_id)
+            if not lot or lot.association_id != user.association_id:
+                raise HTTPException(status_code=404, detail="Lot not found in your association")
+            if lot.category != payload.category:
+                raise HTTPException(status_code=422, detail="Lot category does not match")
+            if lot.expiry_date is not None and lot.expiry_date < today:
+                raise HTTPException(status_code=422, detail="Lot is expired")
+            lots = [lot]
+        else:
+            lots = inventory_repository.list_available_for_association(
+                db, user.association_id, payload.category, today
+            )
+        available = sum(l.quantity for l in lots)
+        if available < payload.quantity:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "INSUFFICIENT_STOCK",
+                    "message": f"Only {available} left in stock.",
+                    "available": available,
+                },
+            )
+
     now = datetime.now(UTC)
     cutoff = now - timedelta(days=7)
     existing = repository.get_recent_delivery(db, hh.id, payload.category, cutoff)
-
     if existing and not payload.force_override:
         hh.duplicate_blocks += 1
         db.commit()
@@ -44,12 +96,6 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
             },
         )
 
-    req = None
-    if payload.request_id is not None:
-        req = sos_repository.get_by_message_id(db, payload.request_id)
-        if not req:
-            raise HTTPException(status_code=404, detail="Request not found")
-
     delivery = repository.create_delivery(
         db,
         household_id=hh.id,
@@ -59,17 +105,13 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
         category=payload.category,
         quantity=payload.quantity,
     )
-
-    remaining = payload.quantity
-    for stock in inventory_repository.list_available_for_association(
-        db, user.association_id, payload.category, date.today()
-    ):
+    remaining = payload.quantity if payload.use_stock else 0
+    for stock in lots:
         if remaining <= 0:
             break
         take = min(stock.quantity, remaining)
         stock.quantity -= take
         remaining -= take
-
     receipt_out = None
     if req:
         req.status = "DELIVERED"
@@ -83,5 +125,6 @@ def deliver_aid(db: Session, payload: DeliverAidIn, user: User) -> dict:
         "delivery_id": delivery.id,
         "household_id": hh.id,
         "category": delivery.category,
+        "remaining_quantity": lots[0].quantity if len(lots) == 1 else None,
         "receipt": receipt_out,
     }

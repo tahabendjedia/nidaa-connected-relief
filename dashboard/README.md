@@ -13,6 +13,8 @@ cp .env.example .env        # set VITE_API_URL to the backend, with /api/v1, e.g
 npm run dev                 # http://localhost:5173 (also on your LAN, for phones)
 ```
 
+The backend needs data to sign in with. From `backend/`, after migrating, run `python -m app.seed` (fake test accounts; `--demo` adds sample stock, families and SOS; `--reset` starts over).
+
 ### Without the backend (mock mode)
 
 ```bash

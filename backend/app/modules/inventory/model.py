@@ -26,4 +26,5 @@ class InventoryItem(Base):
     )  # MED | WAT | FOD | SHL
     item_name: Mapped[str] = mapped_column(String(120), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, default=0)
-    expiry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # NULL = no expiry (tents, blankets)
+    expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)

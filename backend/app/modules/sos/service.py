@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -36,6 +36,7 @@ def serialize_request(
         "status": req.status,
         "assigned_user_id": req.assigned_user_id,
         "assigned_association_id": req.assigned_association_id,
+        "created_at": req.created_at.isoformat() if req.created_at else None,
         "received_at": req.received_at.isoformat(),
     }
     if not include_matches:
@@ -133,6 +134,8 @@ def mesh_sync(db: Session, payload: MeshSyncIn) -> dict:
                 "condition": cond_raw,
                 "note": note_raw,
                 "hops": env.h,
+                # The envelope has no send time: it is always expiry - 48 h.
+                "created_at": datetime.fromtimestamp(env.exp - 172800, UTC),
             },
         )
 

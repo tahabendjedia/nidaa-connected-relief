@@ -1,6 +1,6 @@
-// Adapter for the backend on `main` (FastAPI, /api/v1, Dec 11). The pages keep the contract shapes from ./types;
+// Adapter for the backend (FastAPI, /api/v1, Dec 11). The pages keep the contract shapes from ./types;
 // this file translates requests and responses. Every difference is listed in agent/backend-gaps.md.
-import { api, ApiError } from './client'
+import { api, ApiError, tokenStore } from './client'
 import type {
   AdminUser, AssignResponse, AssignedRef, Association, AssociationBody, Condition, DeliverBody, DeliverResponse,
   DuplicateDetail, HouseholdLookup, InventoryLot, LoginResponse, LotBody, Priority, Receipt, RequestItem, RequestStatus,
@@ -14,11 +14,11 @@ interface BRequest {
   message_id: string; household_id: number | null; kind: string; category: string; priority: number; severity: number
   lat: number | null; lon: number | null; accuracy: number | null; fix_age_s: number | null; people_count: number
   condition: string | null; note: string | null; hops: number; status: string
-  assigned_user_id: number | null; assigned_association_id: number | null; received_at: string
+  assigned_user_id: number | null; assigned_association_id: number | null; created_at?: string | null; received_at: string
   suggested_volunteers?: { id: number; full_name: string; skill: string; association_id: number | null; skill_match: boolean; distance_km: number }[]
   suggested_stock?: { association_id: number; association_name: string; item_name: string; quantity: number; distance_km: number }[]
 }
-interface BLot { id: number; association_id: number; association_name: string; category: string; item_name: string; quantity: number; expiry_date: string; is_low_stock: boolean; is_expiring_soon: boolean; is_own: boolean }
+interface BLot { id: number; association_id: number; association_name: string; category: string; item_name: string; quantity: number; expiry_date: string | null; is_low_stock: boolean; is_expiring_soon: boolean; is_own: boolean }
 interface BAssociation { id: number; name: string; wilaya: string; lat: number | null; lon: number | null; verified: boolean }
 
 // ---------- value mapping ----------
@@ -55,7 +55,7 @@ function request(r: BRequest): RequestItem {
     lat: r.lat, lon: r.lon, accuracy: r.accuracy, fix_age_s: r.fix_age_s,
     people_count: r.people_count, condition: condition(r.condition), note: r.note || null, hops: r.hops,
     status: status(r.status),
-    created_at: r.received_at, // not sent by the backend
+    created_at: r.created_at ?? r.received_at,
     received_at: r.received_at,
     assigned_user: (r.assigned_user_id ?? null) as AssignedRef | null,
     assigned_association: (r.assigned_association_id ?? null) as AssignedRef | null,
@@ -67,7 +67,7 @@ function request(r: BRequest): RequestItem {
 }
 
 function lot(l: BLot): InventoryLot {
-  const expired = l.expiry_date < todayIso()
+  const expired = l.expiry_date !== null && l.expiry_date < todayIso()
   return {
     id: l.id, association_id: l.association_id, association_name: l.association_name, category: stockCat(l.category),
     item_name: l.item_name, quantity: l.quantity, expiry_date: l.expiry_date,
@@ -76,17 +76,23 @@ function lot(l: BLot): InventoryLot {
 }
 
 const association = (a: BAssociation): Association => ({ id: a.id, name: a.name, wilaya: a.wilaya, lat: a.lat, lon: a.lon, verified: a.verified })
-const notSupported = () => Promise.reject(new ApiError(501, 'not_supported'))
 const sortByCatThenExpiry = (a: InventoryLot, b: InventoryLot) =>
   a.category.localeCompare(b.category) || (a.expiry_date ?? '9999').localeCompare(b.expiry_date ?? '9999')
 
 // Requests carry only assigned_user_id / assigned_association_id. Names come from /users (ADMIN, COORDINATOR)
 // and /associations (any role), cached for a minute because the board refreshes every 5 s.
+// Only ADMIN and COORDINATOR may read /users; the role is in the JWT payload.
+function canListUsers(): boolean {
+  try {
+    const role = JSON.parse(atob((tokenStore.get() ?? '').split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role
+    return role === 'ADMIN' || role === 'COORDINATOR'
+  } catch { return false }
+}
 let names: { at: number; users: Map<number, string>; assocs: Map<number, string> } | null = null
 async function nameMaps() {
   if (names && Date.now() - names.at < 60_000) return names
   const [us, as] = await Promise.all([
-    api.get<BUser[]>('/users').catch(() => [] as BUser[]),
+    canListUsers() ? api.get<BUser[]>('/users').catch(() => [] as BUser[]) : Promise.resolve([] as BUser[]),
     api.get<BAssociation[]>('/associations').catch(() => [] as BAssociation[]),
   ])
   names = { at: Date.now(), users: new Map(us.map(u => [u.id, u.full_name])), assocs: new Map(as.map(a => [a.id, a.name])) }
@@ -118,12 +124,8 @@ export const backendEndpoints = {
 
   requests: async (statuses: RequestStatus[] = ['OPEN', 'ASSIGNED']): Promise<RequestItem[]> =>
     withNames((await api.get<BRequest[]>('/requests')).map(request).filter(r => statuses.includes(r.status))),
-  // No GET /requests/{id} yet: take it from the list.
-  request: async (id: string): Promise<RequestItem> => {
-    const r = (await api.get<BRequest[]>('/requests')).find(x => x.message_id === id)
-    if (!r) throw new ApiError(404, 'Request not found')
-    return (await withNames([request(r)]))[0]
-  },
+  request: async (id: string): Promise<RequestItem> =>
+    (await withNames([request(await api.get<BRequest>(`/requests/${encodeURIComponent(id)}`))]))[0],
   assign: async (id: string, assigned_user_id: number, assigned_association_id: number | null): Promise<AssignResponse> => {
     const r = await api.patch<{ request: BRequest; receipt: BReceipt }>(`/requests/${encodeURIComponent(id)}/assign`, { assigned_user_id, assigned_association_id })
     names = null // a new assignee may not be cached yet
@@ -159,11 +161,13 @@ export const backendEndpoints = {
 
   deliver: async (b: DeliverBody): Promise<DeliverResponse> => {
     try {
-      const r = await api.post<{ delivery_id: number; receipt: BReceipt | null }>('/aid/deliver', {
+      const r = await api.post<{ delivery_id: number; remaining_quantity?: number | null; receipt: BReceipt | null }>('/aid/deliver', {
         hh_token: b.hh_token, category: CAT_OUT[b.category], quantity: b.quantity,
         request_id: b.request_id ?? null, force_override: b.confirm_duplicate,
+        // Contract: a lot id takes stock from that lot; null means "no stock used"; absent means FEFO.
+        ...(b.inventory_item_id === undefined ? {} : b.inventory_item_id === null ? { use_stock: false } : { inventory_item_id: b.inventory_item_id }),
       })
-      return { delivery_id: r.delivery_id, remaining_quantity: null, receipt: receipt(r.receipt) }
+      return { delivery_id: r.delivery_id, remaining_quantity: r.remaining_quantity ?? null, receipt: receipt(r.receipt) }
     } catch (e) {
       // 409 {code: DUPLICATE_AID_7D, category, hours_ago} → the contract's DUPLICATE_AID shape.
       const d = e instanceof ApiError && e.status === 409 ? (e.detail as { code?: string; category?: string; hours_ago?: number }) : null
@@ -190,10 +194,15 @@ export const backendEndpoints = {
   },
   createLot: async (b: LotBody): Promise<InventoryLot> => {
     const r = await api.post<{ id: number }>('/inventory', { category: CAT_OUT[b.category], item_name: b.item_name, quantity: b.quantity, expiry_date: b.expiry_date })
-    return { id: r.id, association_id: 0, category: b.category, item_name: b.item_name, quantity: b.quantity, expiry_date: b.expiry_date, is_low: b.quantity < 10, is_expiring: false, is_expired: false }
+    return (await backendEndpoints.inventory()).find(l => l.id === r.id)
+      ?? { id: r.id, association_id: 0, category: b.category, item_name: b.item_name, quantity: b.quantity, expiry_date: b.expiry_date, is_low: b.quantity < 10, is_expiring: false, is_expired: false }
   },
   updateLot: async (id: number, b: Partial<LotBody>): Promise<InventoryLot> => {
-    await api.patch(`/inventory/${id}`, { quantity: b.quantity, expiry_date: b.expiry_date ?? undefined })
+    await api.patch(`/inventory/${id}`, {
+      category: b.category ? CAT_OUT[b.category] : undefined, item_name: b.item_name, quantity: b.quantity,
+      // null clears the expiry (no-expiry lot); undefined leaves it unchanged
+      ...(b.expiry_date === undefined ? {} : { expiry_date: b.expiry_date }),
+    })
     return (await backendEndpoints.inventory()).find(l => l.id === id)!
   },
   deleteLot: (id: number) => api.del<null>(`/inventory/${id}`),
@@ -211,16 +220,34 @@ export const backendEndpoints = {
     email: b.email, full_name: b.display_name, password: b.password, role: b.role, skill: b.skill ?? 'GENERAL',
     association_id: b.association_id, lat: b.lat, lon: b.lon, verified: b.verified,
   })) },
-  updateUser: (_id: number, _b: Partial<UserBody>): Promise<AdminUser> => notSupported(),
-  deleteUser: (_id: number): Promise<null> => notSupported(),
+  updateUser: async (id: number, b: Partial<UserBody>): Promise<AdminUser> => {
+    names = null
+    const body: Record<string, unknown> = {}
+    if (b.email !== undefined) body.email = b.email
+    if (b.password) body.password = b.password
+    if (b.role !== undefined) body.role = b.role
+    if (b.display_name !== undefined) body.full_name = b.display_name
+    if (b.skill !== undefined) body.skill = b.skill ?? 'GENERAL'
+    if (b.association_id !== undefined) body.association_id = b.association_id
+    if (b.lat !== undefined) body.lat = b.lat
+    if (b.lon !== undefined) body.lon = b.lon
+    if (b.verified !== undefined) body.verified = b.verified
+    return adminUser(await api.patch<BUser>(`/users/${id}`, body))
+  },
+  deleteUser: (id: number): Promise<null> => { names = null; return api.del<null>(`/users/${id}`) },
 
   associations: async (): Promise<Association[]> => (await api.get<BAssociation[]>('/associations')).map(association),
   createAssociation: async (b: AssociationBody): Promise<Association> => {
     const r = await api.post<{ id: number; name: string; wilaya: string }>('/associations', { name: b.name, wilaya: b.wilaya, lat: b.lat, lon: b.lon })
     return { ...b, id: r.id }
   },
-  updateAssociation: (_id: number, _b: Partial<AssociationBody>): Promise<Association> => notSupported(),
-  deleteAssociation: (_id: number): Promise<null> => notSupported(),
+  updateAssociation: async (id: number, b: Partial<AssociationBody>): Promise<Association> => {
+    names = null
+    return association(await api.patch<BAssociation>(`/associations/${id}`, {
+      name: b.name, wilaya: b.wilaya, lat: b.lat ?? undefined, lon: b.lon ?? undefined, verified: b.verified,
+    }))
+  },
+  deleteAssociation: (id: number): Promise<null> => { names = null; return api.del<null>(`/associations/${id}`) },
 
   // /stats has no assigned/delivered counts: count them from /requests (both routes allow ADMIN and COORDINATOR).
   stats: async (): Promise<Stats> => {
