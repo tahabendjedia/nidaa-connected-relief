@@ -1,5 +1,7 @@
 from datetime import date
 
+from sqlalchemy import or_
+
 from sqlalchemy.orm import Session
 
 from app.modules.associations.model import Association
@@ -10,7 +12,7 @@ def list_with_associations(db: Session) -> list[tuple[InventoryItem, Association
     return (
         db.query(InventoryItem, Association)
         .join(Association, InventoryItem.association_id == Association.id)
-        .order_by(InventoryItem.expiry_date.asc())
+        .order_by(InventoryItem.expiry_date.asc().nulls_last(), InventoryItem.id.asc())
         .all()
     )
 
@@ -24,7 +26,7 @@ def list_available_for_category(
         .filter(
             InventoryItem.category == category,
             InventoryItem.quantity > 0,
-            InventoryItem.expiry_date >= today,
+            or_(InventoryItem.expiry_date.is_(None), InventoryItem.expiry_date >= today),
         )
         .all()
     )
@@ -39,9 +41,9 @@ def find_earliest_available(
             InventoryItem.association_id == association_id,
             InventoryItem.category == category,
             InventoryItem.quantity > 0,
-            InventoryItem.expiry_date >= today,
+            or_(InventoryItem.expiry_date.is_(None), InventoryItem.expiry_date >= today),
         )
-        .order_by(InventoryItem.expiry_date.asc())
+        .order_by(InventoryItem.expiry_date.asc().nulls_last(), InventoryItem.id.asc())
         .first()
     )
 
@@ -55,9 +57,9 @@ def list_available_for_association(
             InventoryItem.association_id == association_id,
             InventoryItem.category == category,
             InventoryItem.quantity > 0,
-            InventoryItem.expiry_date >= today,
+            or_(InventoryItem.expiry_date.is_(None), InventoryItem.expiry_date >= today),
         )
-        .order_by(InventoryItem.expiry_date.asc())
+        .order_by(InventoryItem.expiry_date.asc().nulls_last(), InventoryItem.id.asc())
         .all()
     )
 
@@ -72,7 +74,7 @@ def create(
     category: str,
     item_name: str,
     quantity: int,
-    expiry_date: date,
+    expiry_date: date | None,
 ) -> InventoryItem:
     item = InventoryItem(
         association_id=association_id,
@@ -97,6 +99,7 @@ def count_expiring(db: Session, cutoff: date) -> int:
         db.query(InventoryItem)
         .filter(
             InventoryItem.quantity > 0,
+            InventoryItem.expiry_date.is_not(None),
             InventoryItem.expiry_date <= cutoff,
         )
         .count()

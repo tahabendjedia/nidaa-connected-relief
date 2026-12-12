@@ -32,56 +32,63 @@ Backend, dashboard and mobile code must match this file exactly. FastAPI's `/doc
 
 ## 2. Envelope (readable by relays)
 
+> **Changed Dec 11 (D-20):** the envelope, sealed body and receipt use the **short field names** that the backend (`backend/app/crypto.py`, `SealedEnvelopeIn`) and the phone mesh code already use. The long names from the first version of this file are retired.
+
 ```json
 {
   "v": 1,
-  "message_id": "550e8400-e29b-41d4-a716-446655440000",
-  "kind": "SOS",
-  "priority": 1,
-  "expiry": 1797113400,
-  "hops": 0,
-  "sealed_body": "<base64(crypto_box_seal(plaintext_json, PLATFORM_X25519_PUBKEY))>"
+  "id": "550e8400e29b41d4a716446655440000",
+  "k": "SOS",
+  "p": 1,
+  "exp": 1797113400,
+  "h": 0,
+  "b": "<base64(crypto_box_seal(plaintext_json, PLATFORM_X25519_PUBKEY))>"
 }
 ```
 
 | Field | Rule |
 | --- | --- |
-| `v` | Always `1`. The server rejects other values. |
-| `message_id` | UUID v4, lowercase, made once by the sender's phone. |
-| `expiry` | Always **created_at + 172800** (48 h). The server derives `created_at = expiry - 172800`. |
-| `hops` | The sender sets `0`. Each **receiving phone** adds 1. If the result is **≥ 8**, the phone drops the packet. Uploading to the server does not add a hop. |
-| `sealed_body` | libsodium sealed box (X25519 + XSalsa20-Poly1305) of the UTF-8 JSON below, base64. |
+| `v` | Always `1`. |
+| `id` | Message id: UUID v4 written as 32 lowercase hex characters (no dashes), made once by the sender's phone. 8–64 characters accepted. |
+| `k` | Kind: `SOS` (or `AID`). |
+| `p` | Priority 1–3 (1 = most urgent). |
+| `exp` | Always **created_at + 172800** (48 h), Unix seconds. |
+| `h` | Hops. The sender sets `0`. Each **receiving phone** adds 1. If the result is **≥ 8**, the phone drops the packet. Uploading to the server does not add a hop. The server accepts 0–8. |
+| `b` | libsodium sealed box (X25519 + XSalsa20-Poly1305) of the UTF-8 JSON below, base64. |
 
-**Size (measured Dec 11, long field names):** about 530 bytes with no note, 571 bytes for the spec example, and about 640 bytes with a 40-character Arabic note. The spec's "under 450 bytes" target is **not** met with these field names. That doesn't matter for Wi-Fi Direct, and BLE GATT needs chunking anyway. It matters only for LoRa (Later) and SMS (Should). The note is capped at **60 characters**.
+The note is capped at **60 characters**.
 
 ## 3. Sealed body (readable only by the platform)
 
 ```json
 {
-  "message_id": "550e8400-e29b-41d4-a716-446655440000",
-  "priority": 1,
-  "expiry": 1797113400,
-  "cat": "MEDICAL",
+  "id": "550e8400e29b41d4a716446655440000",
+  "p": 1,
+  "exp": 1797113400,
+  "cat": "MED",
   "sev": 3,
   "lat": 36.71312,
   "lon": 3.17934,
-  "acc": 12.5,
-  "fix_age_s": 4,
-  "people": 4,
-  "cond": "TRAPPED",
-  "note": "Near mosque, elderly diabetic",
-  "hh_token": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+  "acc": 12,
+  "age": 4,
+  "n": 4,
+  "cnd": "TRAPPED",
+  "nt": "Near mosque, elderly diabetic",
+  "hh": "9b1deb4d3b7d4bad9bdd2b0d7b3dcb6d"
 }
 ```
 
 | Field | Rule |
 | --- | --- |
-| `message_id`, `priority`, `expiry` | Must equal the header. The server rejects the envelope if any one differs (`backend/app/crypto.py → open_envelope`). |
-| `lat`, `lon` | Decimal degrees, 5 decimals. `null` if the phone has never had a fix. |
-| `acc` | Metres. `fix_age_s` is the age in seconds of the GPS fix used (last known fix when indoors). |
-| `people` | 1–50. |
-| `note` | Optional, at most 60 characters, plain text. |
-| `hh_token` | UUID v4, created **once** per phone install and stored. The server keeps only `SHA-256(hh_token)` as lowercase hex. |
+| `id`, `p`, `exp` | Must equal the header. The server rejects the envelope if any one differs (`backend/app/crypto.py → open_envelope`). |
+| `cat` | `MED`, `WAT`, `FOD` or `SHL`. |
+| `sev` | Severity 1–3 (3 = life-threatening). |
+| `lat`, `lon` | Decimal degrees, 5 decimals. |
+| `acc` | GPS accuracy in metres. `age` is the age in seconds of the fix used. |
+| `n` | People, 1–50. |
+| `cnd` | Condition, for example `TRAPPED`, `INJURED`, `NEED_HELP`. |
+| `nt` | Optional note, at most 60 characters, plain text. |
+| `hh` | Household token, created **once** per phone install and stored. The server keeps only `SHA-256(hh)` as lowercase hex. |
 
 JSON is compact (no spaces), UTF-8, and key order is free.
 
@@ -89,38 +96,38 @@ JSON is compact (no spaces), UTF-8, and key order is free.
 
 ```json
 {
-  "message_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "ASSIGNED",
-  "signed_at": 1796941200,
-  "sig": "<base64(ed25519_sign_detached(message_id|status|signed_at))>"
+  "k": "RCPT",
+  "id": "550e8400e29b41d4a716446655440000",
+  "st": "ASSIGNED",
+  "ts": 1796941200,
+  "sig": "<base64(ed25519_sign_detached(id|st|ts))>"
 }
 ```
 
-- **Signed bytes:** UTF-8 of `f"{message_id}|{status}|{signed_at}"`, for example `550e8400-…|ASSIGNED|1796941200`. The signature is 64 bytes, base64.
+- **Signed bytes:** UTF-8 of `f"{id}|{st}|{ts}"`. The signature is 64 bytes, base64.
 - **When the server signs:**
   - `RECEIVED` when `/mesh/sync` first stores an SOS
   - `ASSIGNED` on the first assignment
   - `DELIVERED` when a delivery closes the request
-- **Uniqueness:** at most one receipt per `(message_id, status)`. Status order: `RECEIVED < ASSIGNED < DELIVERED`.
+- **Uniqueness:** at most one receipt per `(id, st)`. Status order: `RECEIVED < ASSIGNED < DELIVERED`.
 - **What a phone does with a receipt:**
   1. Verify the signature with the platform Ed25519 public key built into the app. Drop the receipt if it fails.
   2. Keep valid receipts and forward them first.
-  3. Delete any queued envelope with that `message_id`, and refuse that envelope from then on. **Any** valid status counts, `RECEIVED` included.
-  4. The sender's own "my SOS" record shows the highest status seen.
+  3. Delete any queued envelope with that `id`, and refuse that envelope from then on. **Any** valid status counts, `RECEIVED` included.
+  4. The sender's own "my SOS" record shows the highest status seen (it only moves forward).
 
 ## 5. Phone-to-phone exchange
 
-Newline-delimited JSON over the socket (Wi-Fi Direct). BLE GATT, if chosen at G1, carries the same messages split into chunks. No device IDs and no names are ever sent.
+One JSON message per text frame, over Wi-Fi Direct (`flutter_p2p_connection`) or the Bluetooth fallback. No device IDs and no names are sent in the messages.
 
-1. Both phones send `{"t":"HELLO","v":1,"env":["<message_id>",...],"rcpt":[["<message_id>","<status>"],...]}`.
-2. Each phone sends what the other lacks:
-   1. receipts first: `{"t":"RCPT", ...receipt fields}`
-   2. then envelopes, priority 1 → 3, newest first within a priority: `{"t":"ENV", ...envelope fields}`
-3. Each phone sends `{"t":"DONE"}` and closes.
+1. As soon as two phones connect, each sends its inventory: `{"t":"INV","envs":["<id>",...],"rcpts":["<id>|<st>",...]}`.
+2. On receiving an inventory, a phone sends what the other lacks:
+   1. receipts first, as the receipt object in §4 (`"k":"RCPT"`)
+   2. then envelopes, priority 1 → 3, as the envelope object in §2 (`"k":"SOS"`)
 
-**On receiving an envelope:** add 1 to `hops`. Drop it if hops ≥ 8, if `expiry` has passed, if it is already held, or if a receipt for it is held.
+**On receiving an envelope:** add 1 to `h`. Drop it if `h` ≥ 8, if `exp` has passed, if it is already held, or if a receipt for it is held.
 
-**Storage caps:** 200 envelopes and 500 receipts. When full, evict the lowest priority first, then the oldest. Receipts older than 7 days are dropped.
+**Storage cap:** when full, expired relayed envelopes go first, then the oldest lowest-priority relayed ones. The phone's own SOS is never evicted.
 
 ---
 
@@ -171,19 +178,13 @@ Base URL: `http://<laptop-ip>:8000` (demo). JSON everywhere.
 
 **`GET /auth/me`** → the `user` object above.
 
-**`POST /mesh/sync`**: batch upload from a gateway phone (and the SMS forwarder later).
+**`POST /mesh/sync`**: batch upload from a gateway phone. No login needed: the sealed body is the proof.
 
-- **Request:** `{"envelopes":[Envelope,...], "since": <unix seconds or null>}`. At most 200 envelopes per call.
-- **Response:** `{"accepted":[message_id], "duplicates":[message_id], "rejected":[{"message_id","reason"}], "receipts":[Receipt], "server_time": <unix>}`
-- **Rejection reasons:**
-  - `bad_version`
-  - `unreadable`
-  - `tampered`
-  - `expired`: expiry already passed
-  - `expiry_too_far`: expiry later than now + 48 h + 10 min
-  - `hop_limit`: hops ≥ 8
-- **Duplicates:** an envelope already stored (same `message_id`) is a duplicate and changes nothing.
-- **Returned receipts:** every receipt for a `message_id` in this batch, plus every receipt with `signed_at >= since`, at most 500. Phones remove duplicate receipts by `(message_id, status)`.
+- **Request:** `{"envelopes":[Envelope,...], "since": <unix seconds, 0 for all>}`.
+- **Response:** `{"accepted_ids":[id], "rejected":[{"id","reason"}], "receipts":[Receipt]}`
+- **Rejected:** an envelope that can't be opened, was altered (`id`, `p` or `exp` differ from the sealed copy), or misses a body field.
+- **Duplicates:** an envelope already stored (same `id`) changes nothing and is still listed in `accepted_ids`.
+- **Returned receipts:** receipts with `ts >= since`, at most 200.
 - **After upload:** the phone deletes envelopes that came back as rejected, and deletes the others through their receipts.
 
 **`GET /receipts?since=<unix>`** → `[Receipt]` with `signed_at >= since`, oldest first, at most 500.

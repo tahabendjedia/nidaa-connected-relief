@@ -1,6 +1,9 @@
+import os
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -26,6 +29,19 @@ def health_check(db: DbSession):
         "status": "healthy",
         "database": "connected",
     }
+
+
+# Release APK of the family app, so a volunteer's QR code can hand it out on
+# the local network (decision D-19). Drop the file at backend/static/nidaa.apk
+# or set NIDAA_APK_PATH. Public: it is the app, not data.
+APK_PATH = Path(os.environ.get("NIDAA_APK_PATH", Path(__file__).resolve().parents[3] / "static" / "nidaa.apk"))
+
+
+@router.get("/app/nidaa.apk", include_in_schema=False)
+def download_apk():
+    if not APK_PATH.is_file():
+        raise HTTPException(status_code=404, detail="APK not published on this server")
+    return FileResponse(APK_PATH, media_type="application/vnd.android.package-archive", filename="nidaa.apk")
 
 
 router.include_router(users_router)

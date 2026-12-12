@@ -1,21 +1,19 @@
-import { USE_MOCK } from './client'
-
 /**
- * What the server behind the dashboard can do. The mock follows docs/contracts.md in full; the backend on `main`
- * (Dec 11) does not have these yet, so the matching controls are hidden instead of failing.
- * Flip a flag to true once the backend supports it (see agent/backend-gaps.md).
+ * What the server behind the dashboard can do. Since Dec 11 the backend supports every feature the mock has
+ * (see agent/backend-gaps.md, all closed), so every flag is on. Kept so a feature can be switched off quickly
+ * if a server without it is used for the demo.
  */
 export const CAN = {
-  /** Delivery form lets the person pick the lot (backend: always takes the earliest-expiring lots itself). */
-  pickLot: USE_MOCK,
-  /** "Delivered without using stock" (backend: always deducts stock). */
-  deliverWithoutStock: USE_MOCK,
-  /** Lots without an expiry date, e.g. blankets (backend: expiry_date required). */
-  lotWithoutExpiry: USE_MOCK,
-  /** Change a lot's name or category after creation (backend: PATCH /inventory/{id} supports category & item_name). */
+  /** Delivery form lets the person pick the lot (earliest expiry pre-selected). */
+  pickLot: true,
+  /** "Delivered without using stock", for example a rescue. */
+  deliverWithoutStock: true,
+  /** Lots without an expiry date, e.g. blankets. */
+  lotWithoutExpiry: true,
+  /** Change a lot's name or category after creation. */
   editLotDetails: true,
-  /** PATCH / DELETE /users (backend: enabled). */
+  /** PATCH / DELETE /users. */
   editUsers: true,
-  /** PATCH / DELETE /associations (backend: enabled). */
+  /** PATCH / DELETE /associations. */
   editAssociations: true,
 }

@@ -15,7 +15,8 @@ router = APIRouter(prefix="/inventory", tags=["inventory"])
 @router.get("")
 def list_inventory(
     user: Annotated[
-        User, Depends(require_roles("ADMIN", "COORDINATOR", "ASSOCIATION"))
+        User,
+        Depends(require_roles("ADMIN", "COORDINATOR", "ASSOCIATION", "VOLUNTEER")),
     ],
     db: Annotated[Session, Depends(get_db)],
 ):
