@@ -12,6 +12,7 @@ from app.modules.inventory.router import router as inventory_router
 from app.modules.sos.router import router as sos_router
 from app.modules.stats.router import router as stats_router
 from app.modules.users.router import router as users_router
+from app.modules.location_trust.router import router as location_trust_router
 
 router = APIRouter()
 
@@ -35,3 +36,4 @@ router.include_router(aid_router)
 router.include_router(inventory_router)
 router.include_router(associations_router)
 router.include_router(stats_router)
+app.include_router(location_trust_router)  
