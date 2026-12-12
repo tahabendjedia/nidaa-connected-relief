@@ -482,7 +482,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
   </svg>
   <div class="figcap">Figure 2. One SOS, end to end. Any phone can be A, B or C; a phone that is itself online uploads directly. Phones find the platform on the hotspot by themselves.</div>
 
-  <div class="cols" style="margin-top:8px">
+  <div class="cols" style="margin-top:5px">
     <div>
       <h3>Security model</h3>
       <ul>
@@ -541,7 +541,7 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
     <div class="card"><h4>Impact</h4>Lives and dignity protected; relief that is fair, traceable and trusted by donors and the state</div>
   </div>
 
-  <div class="cols" style="margin-top:8px">
+  <div class="cols" style="margin-top:5px">
     <div>
       <h3>Who benefits</h3>
       <ul>
@@ -573,8 +573,8 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
     </div>
   </div>
 
-  <h2 style="margin-top:8px"><span class="n">5</span>Launch plan in Algeria</h2>
-  <svg viewBox="0 0 760 132" width="100%" style="display:block">
+  <h2 style="margin-top:4px"><span class="n">5</span>Launch plan in Algeria</h2>
+  <svg viewBox="0 0 760 132" width="100%" style="display:block;height:106px">
     <g font-size="10.5">
       <g fill="#5B6B75" text-anchor="middle" font-weight="600">
         <text x="243" y="12">Month 1</text><text x="333" y="12">Month 2</text><text x="423" y="12">Month 3</text><text x="513" y="12">Month 4</text><text x="603" y="12">Month 5</text><text x="693" y="12">Month 6</text>
@@ -588,23 +588,31 @@ svg text { font-family: "Segoe UI", system-ui, sans-serif; }
       <text x="0" y="123">Review, then next wilayas</text><rect x="648" y="112" width="90" height="15" rx="4" fill="#067647"/>
     </g>
   </svg>
-  <div class="cols" style="margin-top:6px">
+  <div class="cols" style="margin-top:4px;font-size:11.6px;line-height:1.36">
     <div>
-      <p><b>First pilot:</b> one wilaya exposed to earthquakes and floods (Boumerdès is our first candidate), with the
+      <p style="margin-bottom:4px"><b>First pilot:</b> one wilaya exposed to earthquakes and floods (Boumerdès is our first candidate), with the
          wilaya’s Civil Protection unit, two to three local associations and their volunteers. The platform runs on a
          laptop at the coordination point, as in our demo. The drill cuts a village off on purpose and measures how
          fast SOS reach the board and receipts reach families.</p>
-      <p><b>Next steps:</b> SMS as an extra exit where a weak network survives; long-range radio gateways for wide
+      <p style="margin-bottom:0"><b>Next steps:</b> SMS as an extra exit where a weak network survives; long-range radio gateways for wide
          areas; French and Tamazight; integration with Civil Protection’s operations room; Play Store and offline
          distribution of the app.</p>
     </div>
-    <div class="fill">
-      <p style="margin-bottom:4px"><b>Field input (team to complete before submitting):</b> who we spoke to
+    <div class="fill" style="padding:6px 10px">
+      <p style="margin-bottom:3px"><b>Field input (team to complete before submitting):</b> who we spoke to
          (Civil Protection, associations such as the Algerian Red Crescent’s local committee, volunteers), what they
          told us they need, and what we changed because of it. The brief asks for real conversations; we will not
          invent them.</p>
       <p class="small" style="margin:0">Current limits, stated plainly: Android only; Bluetooth range is tens of metres,
          so the mesh needs people moving or phones spread out; the platform is one server in the pilot.</p>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:5px;padding:5px 9px">
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;font-size:9.8px;line-height:1.32">
+      <div><b>1-hop Bluetooth (live):</b> ~10–30 m indoors · ~30–80 m outdoors (<code>TX_POWER_MEDIUM</code>, <code>BALANCED</code> scan).</div>
+      <div><b>8-hop + Ferry Mode (live):</b> ~80–200 m indoors · ~250–600 m outdoors; <b>500 m – km+</b> via movement (<code>maxHops=8</code>, 48 h queue).</div>
+      <div><b>LoRa bridge (Phase 2 · simulated):</b> Civil Protection &amp; associations link portable nodes across <b>2–10+ km</b> to a connected area; same 425–505 B packet.</div>
     </div>
   </div>
 
