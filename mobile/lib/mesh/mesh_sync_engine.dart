@@ -91,15 +91,69 @@ class MeshSyncEngine {
     // 2. Peer sent a signed receipt -> verify Ed25519 signature -> erase matching relay SOS
     if (msg['k'] == 'RCPT') {
       if (!crypto.verifyReceipt(msg)) return;
-      await db.saveVerifiedReceipt(msg);
+      final isNew = await db.saveVerifiedReceipt(msg);
+      // Only something new changes the screen or triggers an upload: the same
+      // receipt arriving again from a second neighbour must not.
+      if (!isNew) return;
       onStateChanged?.call();
+      // Pass it on to the phones already linked; they drop it if they hold it,
+      // so this stops by itself.
+      await forwardReceipt(msg);
       return;
     }
 
     // 3. Peer sent a sealed SOS/AID envelope -> store blindly (hops + 1, cannot read body)
     if (msg['k'] == 'SOS' || msg['k'] == 'AID') {
       final saved = await db.saveEnvelope(msg, isMine: false);
-      if (saved) onStateChanged?.call();
+      if (saved) {
+        onStateChanged?.call();
+        await _forwardEnvelope(msg);
+      }
+    }
+  }
+
+  /// Pushes this phone's own new SOS to every linked phone right away.
+  /// (An inventory only asks the neighbour for what *we* lack, so it never
+  /// carries our own new SOS out.)
+  Future<void> shareOwnEnvelope(Map<String, dynamic> env) async {
+    try {
+      await sendWire(jsonEncode(env));
+    } catch (_) {
+      // No link right now: the next inventory exchange carries it.
+    }
+  }
+
+  /// Sends one verified receipt to every linked phone right away, without
+  /// waiting for the next inventory exchange.
+  Future<void> forwardReceipt(Map<String, dynamic> receipt) async {
+    try {
+      await sendWire(jsonEncode({
+        'k': 'RCPT',
+        'id': receipt['id'],
+        'st': receipt['st'],
+        'ts': receipt['ts'],
+        'sig': receipt['sig'],
+      }));
+    } catch (_) {
+      // No link right now: the next inventory exchange carries it.
+    }
+  }
+
+  /// Sends a newly stored relayed envelope on, with the hop count we stored.
+  Future<void> _forwardEnvelope(Map<String, dynamic> env) async {
+    final hops = (env['h'] as num?)?.toInt() ?? 0;
+    try {
+      await sendWire(jsonEncode({
+        'v': env['v'] ?? 1,
+        'id': env['id'],
+        'k': env['k'],
+        'p': env['p'],
+        'exp': env['exp'],
+        'h': hops + 1,
+        'b': env['b'],
+      }));
+    } catch (_) {
+      // No link right now: the next inventory exchange carries it.
     }
   }
 }

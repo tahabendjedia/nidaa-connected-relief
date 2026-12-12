@@ -161,6 +161,18 @@ class MeshDb {
       if (hasRcpt.isNotEmpty) return false;
     }
 
+    // Already held -> false. Checked explicitly (not via the insert's return
+    // value): phones forward whatever this returns true for, so a wrong true
+    // would bounce the same SOS between two phones forever.
+    final held = await _database.query(
+      'envelopes',
+      columns: ['id'],
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (held.isNotEmpty) return false;
+
     final hopsToStore = isMine ? 0 : incomingHops + 1;
     final inserted = await _database.insert(
       'envelopes',
@@ -210,10 +222,18 @@ class MeshDb {
 
   /// Stores a verified receipt, updates Phone A's UI status if own SOS,
   /// and IMMEDIATELY deletes any matching relayed SOS (blind-relay erasure).
-  Future<void> saveVerifiedReceipt(Map<String, dynamic> r) async {
+  /// Returns true if this receipt was not held before.
+  Future<bool> saveVerifiedReceipt(Map<String, dynamic> r) async {
     final id = r['id'] as String;
     final st = r['st'] as String;
 
+    final held = await _database.query(
+      'receipts',
+      columns: ['id'],
+      where: 'id = ? AND st = ?',
+      whereArgs: [id, st],
+      limit: 1,
+    );
     await _database.insert(
       'receipts',
       {
@@ -250,6 +270,7 @@ class MeshDb {
         );
       }
     }
+    return held.isEmpty;
   }
 
   /// Removes a relayed envelope rejected by the backend so it is not re-uploaded.

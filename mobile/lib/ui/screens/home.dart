@@ -166,12 +166,28 @@ Future<void> _askServer(BuildContext context, MeshSosService service) async {
     context: context,
     builder: (ctx) => AlertDialog(
       title: const Text('عنوان المنصّة', style: NText.heading),
-      content: TextField(
-        controller: ctrl,
-        textDirection: TextDirection.ltr,
-        keyboardType: TextInputType.url,
-        decoration: const InputDecoration(hintText: 'http://192.168.1.10:8000'),
-      ),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        TextField(
+          controller: ctrl,
+          textDirection: TextDirection.ltr,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(hintText: 'http://192.168.1.10:8000'),
+        ),
+        const SizedBox(height: 12),
+        Text(service.platformOnline ? 'المنصّة تجيب' : 'المنصّة لا تجيب', style: NText.small),
+        const SizedBox(height: 6),
+        // Diagnosis on site: recent Bluetooth links and upload errors.
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 160),
+          child: SingleChildScrollView(
+            child: Text(
+              service.meshLog.take(15).join('\n'),
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(fontSize: 11, fontFamily: 'monospace', height: 1.3),
+            ),
+          ),
+        ),
+      ]),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
         TextButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('حفظ')),

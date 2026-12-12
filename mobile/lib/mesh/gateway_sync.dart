@@ -10,6 +10,13 @@ class GatewaySync {
   final MeshDb db;
   final NidaaCrypto crypto;
   final Future<void> Function()? leaveP2pGroupBeforeUpload;
+
+  /// Called for each receipt from the platform that this phone did not hold,
+  /// so it can be passed to the phones already linked.
+  Future<void> Function(Map<String, dynamic> receipt)? onNewReceipt;
+
+  /// Diagnostic lines (rejections, receipts that fail the signature check).
+  void Function(String line)? onLog;
   final http.Client _httpClient;
   final Future<bool> Function()? _connectivityChecker;
 
@@ -20,6 +27,8 @@ class GatewaySync {
     required this.crypto,
     this.apiBaseUrl = defaultApiBaseUrl,
     this.leaveP2pGroupBeforeUpload,
+    this.onNewReceipt,
+    this.onLog,
     http.Client? httpClient,
     Future<bool> Function()? connectivityChecker,
   })  : _httpClient = httpClient ?? http.Client(),
@@ -75,7 +84,9 @@ class GatewaySync {
 
     for (final item in rejected) {
       if (item is Map && item['id'] is String) {
-        await db.deleteRejectedEnvelope(item['id'] as String);
+        final id = item['id'] as String;
+        onLog?.call('rejected ${id.length > 8 ? id.substring(0, 8) : id}: ${item['reason']}');
+        await db.deleteRejectedEnvelope(id);
       }
     }
 
@@ -84,11 +95,21 @@ class GatewaySync {
     for (final raw in receipts) {
       final r = Map<String, dynamic>.from(raw as Map);
       if (crypto.verifyReceipt(r)) {
-        await db.saveVerifiedReceipt(r); // auto-deletes synced relay envelopes on Phone C too
+        // auto-deletes synced relay envelopes on Phone C too
+        final isNew = await db.saveVerifiedReceipt(r);
+        if (isNew) await onNewReceipt?.call(r);
         verifiedCount++;
         final ts = (r['ts'] as num).toInt();
         if (ts > maxTs) maxTs = ts;
       }
+    }
+    final unverified = receipts.length - verifiedCount;
+    if (unverified > 0) {
+      // Usually the app's signing key doesn't match the server's.
+      onLog?.call('$unverified receipt(s) failed the signature check');
+    }
+    if (accepted > 0 || verifiedCount > 0) {
+      onLog?.call('uploaded $accepted SOS, $verifiedCount receipt(s) back');
     }
 
     if (maxTs > since) await db.setLastSyncTs(maxTs);

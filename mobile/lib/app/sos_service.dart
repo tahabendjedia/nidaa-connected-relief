@@ -101,20 +101,45 @@ class WifiShareInfo {
   final String password;
   final String downloadUrl;
 
+  /// Wi‑Fi QR security type: `WPA` (WPA2), `SAE` (WPA3 only) or `nopass`.
+  final String security;
+
   /// Phones currently downloading, and the progress of the first one (0..1).
   final int connectedPhones;
   final double progress;
+
+  /// False while the network and the download page are being set up.
+  final bool ready;
+
+  /// Why sharing could not start (see [ShareError]), or null.
+  final String? error;
 
   const WifiShareInfo({
     required this.networkName,
     required this.password,
     required this.downloadUrl,
+    this.security = 'WPA',
     this.connectedPhones = 0,
     this.progress = 0,
+    this.ready = true,
+    this.error,
   });
 
   /// Standard Wi‑Fi QR payload, understood by Android and iOS cameras.
-  String get joinQrData => 'WIFI:S:$networkName;T:WPA;P:$password;;';
+  String get joinQrData => security == 'nopass'
+      ? 'WIFI:S:${_esc(networkName)};T:nopass;;'
+      : 'WIFI:S:${_esc(networkName)};T:$security;P:${_esc(password)};;';
+
+  /// The Wi‑Fi QR format needs `\ ; , : "` escaped with a backslash.
+  static String _esc(String v) => v.replaceAllMapped(RegExp(r'[\\;,:"]'), (m) => '\\${m[0]}');
+}
+
+/// Error codes in [WifiShareInfo.error].
+abstract final class ShareError {
+  static const permission = 'PERMISSION';
+  static const locationOff = 'LOCATION_OFF';
+  static const hotspotBusy = 'HOTSPOT_BUSY';
+  static const failed = 'HOTSPOT_FAILED';
 }
 
 /// In-memory stand-in so the UI can be built and demoed before the real

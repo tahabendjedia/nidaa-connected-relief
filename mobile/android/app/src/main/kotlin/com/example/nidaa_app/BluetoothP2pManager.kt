@@ -16,16 +16,21 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.PowerManager
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -59,6 +64,10 @@ class BluetoothP2pManager(private val context: Context) {
         private const val MAX_LABEL_BYTES = 32
         private const val CONNECT_COOLDOWN_MS = 10_000L
         private const val IDENTIFY_TIMEOUT_MS = 8_000L
+
+        // Android quietly downgrades a BLE scan that runs for 30 min, so it
+        // stops finding phones. Restart it well before that.
+        private const val SCAN_RESTART_MS = 10 * 60_000L
         private val MAGIC = byteArrayOf(0x4E, 0x44, 0x41, 0x32) // "NDA2"
         private const val ID_BYTES = 8
     }
@@ -78,6 +87,11 @@ class BluetoothP2pManager(private val context: Context) {
     @Volatile
     private var isRunning = false
 
+    // What the app asked for. Survives Bluetooth being switched off, so the
+    // mesh comes back by itself when it is switched on again.
+    @Volatile
+    private var wantRunning = false
+
     @Volatile
     private var localLabel: String = "NIDAA"
 
@@ -93,6 +107,63 @@ class BluetoothP2pManager(private val context: Context) {
     private val connectingAttempts = ConcurrentHashMap<String, Long>()
     private val addressToPeerId = ConcurrentHashMap<String, String>()
     private var wifiCallbackRegistered = false
+    private var stateReceiverRegistered = false
+
+    // Ferry Mode power rule: balanced scanning on the charger or while the
+    // screen is on (someone is using the phone, find neighbours fast);
+    // low-power scanning on battery with the screen off (in a pocket).
+    @Volatile
+    private var activeScanMode = ScanSettings.SCAN_MODE_BALANCED
+
+    private val scanModeCheck = Runnable { refreshScanMode() }
+
+    private val scanRestart = object : Runnable {
+        @SuppressLint("MissingPermission")
+        override fun run() {
+            if (!isRunning) return
+            val adapter = bluetoothAdapter
+            if (adapter != null && adapter.isEnabled && hasRequiredPermissions()) {
+                try {
+                    bleScanner?.stopScan(scanCallback)
+                } catch (_: Exception) {
+                }
+                // Forget old dial attempts: addresses rotate, the map only grows.
+                connectingAttempts.clear()
+                startBleScanning(adapter)
+            }
+            mainHandler.postDelayed(this, SCAN_RESTART_MS)
+        }
+    }
+
+    private val bluetoothStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED,
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> {
+                    // Settle first: Android blocks apps that restart scans
+                    // more than 5 times in 30 s.
+                    mainHandler.removeCallbacks(scanModeCheck)
+                    mainHandler.postDelayed(scanModeCheck, 3_000L)
+                    return
+                }
+                BluetoothAdapter.ACTION_STATE_CHANGED -> Unit
+                else -> return
+            }
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    if (isRunning) stopInternal("Bluetooth disabled")
+                    else emitState("Bluetooth disabled")
+                }
+                BluetoothAdapter.STATE_ON -> {
+                    if (wantRunning && !isRunning) startInternal()
+                }
+            }
+        }
+    }
+
+    init {
+        registerBluetoothStateReceiver()
+    }
 
     private val wifiNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -120,18 +191,29 @@ class BluetoothP2pManager(private val context: Context) {
     }
 
     /**
-     * Requests Bluetooth permissions AND ACCESS_FINE_LOCATION on all Android
-     * API levels (Android 12+ still needs location unless neverForLocation is set).
+     * Android 12+: the three "nearby devices" permissions only. BLUETOOTH_SCAN is
+     * declared neverForLocation, so the mesh needs neither the location
+     * permission nor the Location switch.
+     * Android 11 and older: BLE scanning needs ACCESS_FINE_LOCATION (and the
+     * Location switch on, see [needsLocationForBluetooth]).
      */
-    fun requiredRuntimePermissions(): Array<String> {
-        val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    fun requiredRuntimePermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms.add(Manifest.permission.BLUETOOTH_SCAN)
-            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            perms.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_ADVERTISE
+            )
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
-        return perms.toTypedArray()
-    }
+
+    /** True where BLE scanning only works with the Location switch on. */
+    fun needsLocationForBluetooth(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+
+    fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
+
+    fun hasBluetooth(): Boolean = bluetoothAdapter != null
 
     fun hasRequiredPermissions(): Boolean {
         return requiredRuntimePermissions().all { perm ->
@@ -154,9 +236,19 @@ class BluetoothP2pManager(private val context: Context) {
         return false
     }
 
-    @SuppressLint("MissingPermission")
     fun startP2p(label: String? = null) {
         if (label != null) setLocalLabel(label)
+        wantRunning = true
+        startInternal()
+    }
+
+    fun stopP2p() {
+        wantRunning = false
+        stopInternal("Bluetooth stopped")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startInternal() {
         if (isRunning) return
         if (!hasRequiredPermissions()) {
             emitError("Missing Bluetooth or Location runtime permissions")
@@ -174,14 +266,18 @@ class BluetoothP2pManager(private val context: Context) {
         acceptThread = AcceptThread(adapter).also { it.start() }
         startBleAdvertising(adapter)
         startBleScanning(adapter)
+        mainHandler.removeCallbacks(scanRestart)
+        mainHandler.postDelayed(scanRestart, SCAN_RESTART_MS)
 
         emitState("Bluetooth P2P active ($localLabel)")
     }
 
     @SuppressLint("MissingPermission")
-    fun stopP2p() {
+    private fun stopInternal(message: String) {
         if (!isRunning) return
         isRunning = false
+        mainHandler.removeCallbacks(scanRestart)
+        mainHandler.removeCallbacks(scanModeCheck)
 
         try {
             bleAdvertiser?.stopAdvertising(advertiseCallback)
@@ -208,7 +304,7 @@ class BluetoothP2pManager(private val context: Context) {
         peers.forEach { it.close() }
         connectingAttempts.clear()
 
-        emitState("Bluetooth stopped")
+        emitState(message)
     }
 
     fun disconnectPeer(peerId: String) {
@@ -262,10 +358,33 @@ class BluetoothP2pManager(private val context: Context) {
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(NIDAA_SERVICE_UUID))
             .build()
+        val mode = wantedScanMode()
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+            .setScanMode(mode)
             .build()
         scanner.startScan(listOf(filter), settings, scanCallback)
+        activeScanMode = mode
+    }
+
+    private fun wantedScanMode(): Int {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val screenOn = pm?.isInteractive ?: true
+        val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val charging = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        return if (charging || screenOn) ScanSettings.SCAN_MODE_BALANCED else ScanSettings.SCAN_MODE_LOW_POWER
+    }
+
+    /** Restarts the scan only if the charger or screen changed the mode. */
+    @SuppressLint("MissingPermission")
+    private fun refreshScanMode() {
+        if (!isRunning || wantedScanMode() == activeScanMode) return
+        val adapter = bluetoothAdapter ?: return
+        if (!adapter.isEnabled || !hasRequiredPermissions()) return
+        try {
+            bleScanner?.stopScan(scanCallback)
+        } catch (_: Exception) {
+        }
+        startBleScanning(adapter)
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
@@ -324,8 +443,17 @@ class BluetoothP2pManager(private val context: Context) {
                 socket?.close()
             } catch (_: IOException) {
             }
+            // Field diagnosis: if links to unpaired phones fail here while
+            // paired ones work, the BLE address is a random one that RFCOMM
+            // can't reach (move the link to L2CAP).
+            val bonded = device.bondState == BluetoothDevice.BOND_BONDED
+            val msg = "link to ${device.address} failed (" +
+                (if (bonded) "paired" else "not paired") + "): ${e.message}"
+            Log.w(TAG, msg)
+            emitLog(msg)
             return
         }
+        emitLog("link to ${device.address} opened")
         val s = socket
         try {
             ioExecutor.execute { identifyAndRegister(s, initiatedByMe = true) }
@@ -448,7 +576,9 @@ class BluetoothP2pManager(private val context: Context) {
                         toClose = newPeer
                     }
                 }
-                if (accepted && address != null) {
+                // Also on a duplicate: this address belongs to a phone already
+                // linked, so the scan must stop dialling it every 10 s.
+                if (address != null && activePeers.containsKey(peerId)) {
                     addressToPeerId[address] = peerId
                 }
             }
@@ -585,6 +715,34 @@ class BluetoothP2pManager(private val context: Context) {
         }
     }
 
+    private fun registerBluetoothStateReceiver() {
+        if (stateReceiverRegistered) return
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(bluetoothStateReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(bluetoothStateReceiver, filter)
+            }
+            stateReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterBluetoothStateReceiver() {
+        if (!stateReceiverRegistered) return
+        try {
+            context.unregisterReceiver(bluetoothStateReceiver)
+        } catch (_: Exception) {
+        }
+        stateReceiverRegistered = false
+    }
+
     private fun registerWifiMonitor() {
         if (wifiCallbackRegistered) return
         val cm = connectivityManager ?: return
@@ -619,6 +777,16 @@ class BluetoothP2pManager(private val context: Context) {
         )
     }
 
+    /** A diagnostic line for the app's mesh log; changes no state. */
+    private fun emitLog(message: String) {
+        emitEvent(
+            mapOf(
+                "type" to "log",
+                "message" to message
+            )
+        )
+    }
+
     private fun emitError(message: String) {
         emitEvent(
             mapOf(
@@ -636,6 +804,7 @@ class BluetoothP2pManager(private val context: Context) {
 
     fun release() {
         stopP2p()
+        unregisterBluetoothStateReceiver()
         unregisterWifiMonitor()
         ioExecutor.shutdownNow()
         connectExecutor.shutdownNow()

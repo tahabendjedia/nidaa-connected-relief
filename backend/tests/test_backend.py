@@ -213,6 +213,43 @@ class BackendIntegrationTests(unittest.TestCase):
             "b": sealed,
         }
 
+    def test_mesh_sync_rejects_bad_envelope_alone_and_never_on_server_fault(self):
+        from app.modules.sos import service as sos_service
+        from app.modules.sos.schema import MeshSyncIn
+
+        good_id = "aa0e8400e29b41d4a716446655440000"
+        good_env = self._seal_envelope(
+            good_id,
+            {
+                "id": good_id, "p": 2, "exp": 1797113400, "cat": "WAT", "sev": 2,
+                "lat": 36.7, "lon": 3.1, "acc": 10, "age": 3, "n": 2,
+                "cnd": "NEED_HELP", "nt": "", "hh": "hh-test-token",
+            },
+        )
+        # A header the schema refuses (h above the cap) used to fail the whole
+        # upload with 422 and block the phone's queue for good.
+        bad_header = dict(good_env, id="bb0e8400e29b41d4a716446655440000", h=99)
+
+        code, res = request(
+            "POST",
+            "/api/v1/mesh/sync",
+            body={"envelopes": [bad_header, good_env], "since": 0},
+        )
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res["accepted_ids"], [good_id])
+        self.assertEqual(
+            [r["id"] for r in res["rejected"]], ["bb0e8400e29b41d4a716446655440000"]
+        )
+
+        # No platform key on the server: an error, not a list of rejections
+        # (phones delete rejected relays, so that would lose real SOS).
+        with patch.dict(os.environ, {"PLATFORM_BOX_PRIVATE_KEY_B64": ""}), patch.object(
+            settings, "platform_box_private_key_b64", "", create=True
+        ):
+            with self.Session() as db:
+                with self.assertRaises((KeyError, RuntimeError)):
+                    sos_service.mesh_sync(db, MeshSyncIn(envelopes=[good_env], since=0))
+
     def test_auth_and_users_flow(self):
         # Missing token returns 401
         code, _ = request("GET", "/api/v1/auth/me")

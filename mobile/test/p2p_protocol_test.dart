@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -25,9 +26,10 @@ void main() {
 
   setUpAll(() async {
     sqfliteFfiInit();
-    sodium = await SodiumInit.init(
-      () => DynamicLibrary.open('/usr/lib/x86_64-linux-gnu/libsodium.so.23'),
-    );
+    // LIBSODIUM_PATH lets the tests run off Linux (e.g. a libsodium.dll on Windows).
+    final libPath = Platform.environment['LIBSODIUM_PATH'] ??
+        '/usr/lib/x86_64-linux-gnu/libsodium.so.23';
+    sodium = await SodiumInit.init(() => DynamicLibrary.open(libPath));
     crypto = NidaaCrypto(sodium);
   });
 
@@ -189,6 +191,79 @@ void main() {
     final myReqs = await dbA.getMyRequests();
     expect(myReqs.length, equals(1));
     expect(myReqs.first['my_status'], equals('ASSIGNED'));
+
+    await dbA.close();
+    await dbB.close();
+    await dbC.close();
+  });
+
+  test('B linked to A and C at once passes a new SOS and its receipt on without reconnecting', () async {
+    const now = 1796974000;
+    final dbA = await _openMemoryDb(() => now);
+    final dbB = await _openMemoryDb(() => now);
+    final dbC = await _openMemoryDb(() => now);
+
+    late MeshSyncEngine engineA;
+    late MeshSyncEngine engineB;
+    late MeshSyncEngine engineC;
+    // Both links stay up the whole time, as with real phones in range.
+    engineA = MeshSyncEngine(db: dbA, crypto: crypto, sendWire: (t) => engineB.handleIncomingText(t));
+    engineB = MeshSyncEngine(
+      db: dbB,
+      crypto: crypto,
+      sendWire: (t) async {
+        await engineA.handleIncomingText(t);
+        await engineC.handleIncomingText(t);
+      },
+    );
+    engineC = MeshSyncEngine(db: dbC, crypto: crypto, sendWire: (t) => engineB.handleIncomingText(t));
+
+    // Links opened earlier with nothing to swap.
+    await engineA.sendInventory();
+    await engineC.sendInventory();
+
+    // A sends an SOS afterwards: only A's own push happens, no new link
+    // (this is what MeshSosService.send does).
+    const msgId = '550e8400e29b41d4a716446655440000';
+    final env = crypto.buildSealedEnvelope(
+      messageId: msgId,
+      priority: 1,
+      expiryEpoch: now + 48 * 3600,
+      category: 'MED',
+      severity: 3,
+      lat: 36.71312,
+      lon: 3.17934,
+      accuracyMeters: 12,
+      fixAgeSeconds: 4,
+      peopleCount: 4,
+      condition: 'TRAPPED',
+      note: '',
+      householdToken: await dbA.getOrCreateHouseholdToken(),
+    );
+    expect(await dbA.saveEnvelope(env, isMine: true), isTrue);
+    await engineA.shareOwnEnvelope(env);
+
+    expect((await dbB.getFerryCounters()).relayedSos, equals(1));
+    expect((await dbC.getFerryCounters()).relayedSos, equals(1), reason: 'B must pass it on to C');
+    expect((await dbC.getActiveEnvelopesForWire()).first['h'], equals(2));
+    expect((await dbA.getFerryCounters()).relayedSos, equals(0), reason: 'no echo back to A');
+
+    // C (online) gets the platform's receipt: it reaches A through B at once.
+    const receipt = <String, dynamic>{
+      'k': 'RCPT',
+      'id': msgId,
+      'st': 'ASSIGNED',
+      'ts': 1796974485,
+      'sig':
+          'YFTvXAjY3Td8vyNPWe9+bUR1pkji75rnbFWSXGcIf0Fq3I99Qdw5ROBup7JuA2UFTTcmE1n+sUwRohuakJljAg==',
+    };
+    expect(await dbC.saveVerifiedReceipt(receipt), isTrue);
+    await engineC.forwardReceipt(receipt);
+
+    expect((await dbB.getFerryCounters()).relayedSos, equals(0));
+    expect((await dbC.getFerryCounters()).relayedSos, equals(0));
+    expect((await dbA.getMyRequests()).first['my_status'], equals('ASSIGNED'));
+    expect(await dbA.saveVerifiedReceipt(receipt), isFalse, reason: 'already held');
 
     await dbA.close();
     await dbB.close();

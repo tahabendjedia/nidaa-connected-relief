@@ -30,6 +30,23 @@ def _resolve_key(explicit_b64: str | None, env_var: str, settings_attr: str) -> 
     raise KeyError(env_var)
 
 
+def platform_box_private_key_b64() -> str:
+    """The platform's sealing key, checked once before opening any envelope.
+
+    A missing or malformed key is a server fault: it raises here (HTTP 500), so
+    phones keep their envelopes and retry, instead of every envelope coming
+    back "rejected" and relays deleting their copies.
+    """
+    sk_b64 = _resolve_key(
+        None, "PLATFORM_BOX_PRIVATE_KEY_B64", "platform_box_private_key_b64"
+    )
+    try:
+        PrivateKey(_b64d(sk_b64))
+    except Exception as exc:  # noqa: BLE001 - any failure here is a config error
+        raise RuntimeError("PLATFORM_BOX_PRIVATE_KEY_B64 is not a valid key") from exc
+    return sk_b64
+
+
 def open_envelope(envelope: dict, box_private_key_b64: str | None = None) -> dict:
     """
     Decrypts an incoming compact SOS envelope and verifies that

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/scope.dart';
@@ -12,21 +13,14 @@ class ShareAppScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final service = ServiceScope.read(context);
     return Scaffold(
       body: SafeArea(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const StepHeader(title: 'شارك تطبيق نداء', subtitle: 'مع هاتف لا يملك التطبيق'),
           Expanded(
             child: ListView(padding: const EdgeInsets.fromLTRB(20, 8, 20, 16), children: [
-              _ShareOption(
-                icon: Icons.bluetooth,
-                title: 'Quick Share أو بلوتوث',
-                badge: 'الأسرع',
-                hint: 'يفتح قائمة المشاركة في أندرويد لإرسال ملف التطبيق مباشرة.',
-                onTap: service.shareApkFile,
-              ),
-              const SizedBox(height: 12),
+              // A "Quick Share / Bluetooth" option (Android share sheet) is
+              // not built yet: shown only once it works.
               _ShareOption(
                 icon: Icons.qr_code_2,
                 title: 'رمز QR عبر Wi‑Fi',
@@ -50,12 +44,11 @@ class ShareAppScreen extends StatelessWidget {
 }
 
 class _ShareOption extends StatelessWidget {
-  const _ShareOption({required this.icon, required this.title, required this.hint, required this.onTap, this.badge});
+  const _ShareOption({required this.icon, required this.title, required this.hint, required this.onTap});
 
   final IconData icon;
   final String title;
   final String hint;
-  final String? badge;
   final VoidCallback onTap;
 
   @override
@@ -69,7 +62,6 @@ class _ShareOption extends StatelessWidget {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                 Text(title, style: NText.heading),
-                if (badge != null) NBadge(badge!),
               ]),
               const SizedBox(height: 4),
               Text(hint, style: NText.muted),
@@ -107,6 +99,65 @@ class _QrCard extends StatelessWidget {
 Widget _ltr(String s, {TextStyle style = NText.label}) =>
     Directionality(textDirection: TextDirection.ltr, child: Text(s, style: style, textAlign: TextAlign.center));
 
+/// Shown instead of a QR while the network starts, or when it can't.
+class _ShareNotReady extends StatelessWidget {
+  const _ShareNotReady(this.info, this.service);
+
+  final WifiShareInfo info;
+  final SosService service;
+
+  @override
+  Widget build(BuildContext context) {
+    final error = info.error;
+    if (error == null) {
+      return const NCard(
+        padding: EdgeInsets.all(24),
+        child: Row(children: [
+          SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+          SizedBox(width: 14),
+          Expanded(child: Text('جارٍ إنشاء الشبكة المؤقتة…', style: NText.muted)),
+        ]),
+      );
+    }
+    final (String text, String action, Future<void> Function() fix) = switch (error) {
+      ShareError.permission => (
+          'اسمح لنداء بالوصول إلى «الأجهزة القريبة» لإنشاء الشبكة.',
+          'السماح',
+          () async {
+            await service.startWifiShare();
+            // Android no longer shows the dialog after two refusals.
+            if (service.wifiShare.error == ShareError.permission) await Geolocator.openAppSettings();
+          },
+        ),
+      ShareError.locationOff => (
+          'شغّل الموقع لإنشاء الشبكة، ثم اضغط «حاول مجددًا».',
+          'تشغيل الموقع',
+          () async {
+            await Geolocator.openLocationSettings();
+          },
+        ),
+      ShareError.hotspotBusy => (
+          'نقطة الاتصال (Hotspot) في هاتفك تعمل. أوقفها ثم حاول مجددًا.',
+          'حاول مجددًا',
+          service.startWifiShare,
+        ),
+      _ => ('تعذّر إنشاء الشبكة. حاول مجددًا.', 'حاول مجددًا', service.startWifiShare),
+    };
+    return NCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(text, style: NText.label),
+        const SizedBox(height: 14),
+        NButton(action, onPressed: () => fix()),
+        if (error == ShareError.locationOff) ...[
+          const SizedBox(height: 8),
+          NButton('حاول مجددًا', kind: NButtonKind.outline, onPressed: service.startWifiShare),
+        ],
+      ]),
+    );
+  }
+}
+
 /// MO-09a: step 1, the other phone joins this phone's temporary network.
 class WifiJoinScreen extends StatefulWidget {
   const WifiJoinScreen({super.key});
@@ -131,7 +182,8 @@ class _WifiJoinScreenState extends State<WifiJoinScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final info = ServiceScope.of(context).wifiShare;
+    final service = ServiceScope.of(context);
+    final info = service.wifiShare;
     return Scaffold(
       body: SafeArea(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -139,23 +191,33 @@ class _WifiJoinScreenState extends State<WifiJoinScreen> {
           const StepProgress(done: 1, total: 2, color: NColors.primary),
           Expanded(
             child: ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 16), children: [
-              _QrCard(data: info.joinQrData, children: [
-                const Text('اسم الشبكة', style: NText.small),
-                _ltr(info.networkName),
-                const SizedBox(height: 8),
-                const Text('كلمة السر', style: NText.small),
-                _ltr(info.password),
-              ]),
+              if (!info.ready)
+                _ShareNotReady(info, service)
+              else
+                _QrCard(data: info.joinQrData, children: [
+                  const Text('اسم الشبكة', style: NText.small),
+                  _ltr(info.networkName),
+                  if (info.security != 'nopass') ...[
+                    const SizedBox(height: 8),
+                    const Text('كلمة السر', style: NText.small),
+                    _ltr(info.password),
+                  ],
+                ]),
             ]),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
             child: Column(children: [
-              NButton('التالي: تحميل التطبيق', onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WifiDownloadScreen()))),
+              NButton(
+                'التالي: تحميل التطبيق',
+                onPressed: info.ready
+                    ? () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WifiDownloadScreen()))
+                    : null,
+              ),
               const SizedBox(height: 8),
               NButton('إيقاف المشاركة', kind: NButtonKind.outline, onPressed: _stop),
               const SizedBox(height: 8),
-              const Text('تتوقّف بعد 10 دقائق أو عند إغلاق الشاشة', style: NText.small),
+              const Text('تتوقّف بعد 10 دقائق', style: NText.small),
             ]),
           ),
         ]),
@@ -179,10 +241,13 @@ class WifiDownloadScreen extends StatelessWidget {
           const StepProgress(done: 2, total: 2, color: NColors.primary),
           Expanded(
             child: ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 16), children: [
-              _QrCard(data: info.downloadUrl, children: [
-                const Text('يفتح صفحة التحميل في المتصفّح', style: NText.small),
-                _ltr(info.downloadUrl, style: NText.muted),
-              ]),
+              if (!info.ready)
+                _ShareNotReady(info, service)
+              else
+                _QrCard(data: info.downloadUrl, children: [
+                  const Text('يفتح صفحة التحميل في المتصفّح', style: NText.small),
+                  _ltr(info.downloadUrl, style: NText.muted),
+                ]),
               const SizedBox(height: 12),
               NCard(
                 child: info.connectedPhones == 0
@@ -216,7 +281,7 @@ class WifiDownloadScreen extends StatelessWidget {
                 Navigator.of(context).popUntil((r) => r.isFirst);
               }),
               const SizedBox(height: 8),
-              const Text('تتوقّف بعد 10 دقائق أو عند إغلاق الشاشة', style: NText.small),
+              const Text('تتوقّف بعد 10 دقائق', style: NText.small),
             ]),
           ),
         ]),

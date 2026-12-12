@@ -8,10 +8,12 @@ import 'package:sodium_libs/sodium_libs.dart';
 import 'package:uuid/uuid.dart';
 
 import '../crypto/nidaa_crypto.dart';
+import 'apk_share.dart';
 import '../data/mesh_db.dart';
 import '../mesh/bluetooth_p2p_controller.dart';
 import '../mesh/gateway_sync.dart';
 import '../mesh/mesh_sync_engine.dart';
+import '../mesh/platform_finder.dart';
 import 'sos_service.dart';
 
 /// What the phone-to-phone link is doing, shown on home.
@@ -29,6 +31,7 @@ class MeshSosService extends SosService {
   final BluetoothP2pController _bluetooth;
   final MeshSyncEngine _engine;
   final GatewaySync _gateway;
+  final ApkShare _apkShare = ApkShare();
 
   String _token = '';
   bool _onboarded = false;
@@ -40,6 +43,14 @@ class MeshSosService extends SosService {
   /// Bump to wipe every phone's SOS history once on its next update.
   static const _historyResetVersion = '1';
   bool _syncing = false;
+  bool _syncAgain = false;
+
+  // Looking for the platform on the local network (PlatformFinder).
+  static const _searchFirst = Duration(seconds: 30);
+  static const _searchMax = Duration(minutes: 5);
+  bool _searching = false;
+  DateTime _nextSearch = DateTime(2000);
+  Duration _searchEvery = _searchFirst;
   SentSos? _active;
   int _carrying = 0;
   Timer? _timer;
@@ -64,6 +75,9 @@ class MeshSosService extends SosService {
       db: db,
       crypto: crypto,
       apiBaseUrl: (saved != null && saved.isNotEmpty) ? saved : GatewaySync.defaultApiBaseUrl,
+      // Receipts from the platform go straight to the linked phones.
+      onNewReceipt: engine.forwardReceipt,
+      onLog: bluetooth.addLog,
     );
     service = MeshSosService._(db, crypto, bluetooth, engine, gateway);
     await service._load();
@@ -71,6 +85,7 @@ class MeshSosService extends SosService {
   }
 
   Future<void> _load() async {
+    _apkShare.addListener(notifyListeners); // share screens follow the download
     _token = await _db.getOrCreateHouseholdToken();
     _onboarded = await _db.getValue('onboarded') == '1';
     // One-time clean start for this release: SOS from earlier test builds are dropped.
@@ -108,16 +123,18 @@ class MeshSosService extends SosService {
     if (msg.contains('disabled') || msg.contains('unavailable') || msg.contains('not supported')) {
       return MeshLink.bluetoothOff;
     }
-    if (!_locationOn) return MeshLink.locationOff;
+    // Android 12+ scans with Location off, so only older phones are told.
+    if (!_locationOn && _bluetooth.needsLocation) return MeshLink.locationOff;
     if (_bluetooth.connectedClientCount > 0) return MeshLink.connected;
     if (_bluetooth.isRunning) return MeshLink.searching;
     return MeshLink.starting;
   }
 
-  /// Try Bluetooth again (after the user turned it on or allowed permissions).
+  /// The user tapped the Bluetooth line: ask again to turn Bluetooth on
+  /// (one-tap system dialog), or for the permissions, then start the mesh.
   Future<void> retryBluetooth() async {
     try {
-      await _bluetooth.startBluetooth();
+      await _bluetooth.startBluetooth(askToEnable: true);
     } catch (_) {}
     notifyListeners();
   }
@@ -127,6 +144,12 @@ class MeshSosService extends SosService {
 
   /// Platform address, for example `http://192.168.1.10:8000`.
   String get serverUrl => _gateway.apiBaseUrl;
+
+  /// Recent mesh and upload events, newest first, for diagnosis on site.
+  List<String> get meshLog => _bluetooth.logs;
+
+  /// The platform answered at the last check.
+  bool get platformOnline => _online;
 
   Future<void> setServerUrl(String url) async {
     final clean = url.trim();
@@ -215,8 +238,8 @@ class MeshSosService extends SosService {
     await _db.saveEnvelope(env, isMine: true);
     await _db.setValue('need:$id', draft.need.name);
     await _refresh();
-    // Hand it to any phone already connected.
-    unawaited(_engine.sendInventory().catchError((_) {}));
+    // Push it to any phone already linked (an inventory would only pull).
+    unawaited(_engine.shareOwnEnvelope(env));
     unawaited(_tick());
     return _active!;
   }
@@ -224,22 +247,20 @@ class MeshSosService extends SosService {
   @override
   Future<void> sendBySms(SentSos sos) async {}
 
-  // Sharing the APK is not built yet (see the share screens).
+  // The share sheet option (Quick Share / Bluetooth) is not built yet; the
+  // Wi‑Fi QR option below is.
   @override
   Future<void> shareApkFile() async {}
 
   @override
-  WifiShareInfo get wifiShare => const WifiShareInfo(
-        networkName: 'Nidaa-Share',
-        password: '—',
-        downloadUrl: 'http://192.168.49.1:8080',
-      );
+  WifiShareInfo get wifiShare => _apkShare.info;
+
+  /// Opens this phone's temporary Wi‑Fi network and serves the APK on it.
+  @override
+  Future<void> startWifiShare() => _apkShare.start();
 
   @override
-  Future<void> startWifiShare() async {}
-
-  @override
-  Future<void> stopWifiShare() async {}
+  Future<void> stopWifiShare() => _apkShare.stop();
 
   // ── Mesh, upload and receipts ──────────────────────────────────────────
 
@@ -247,13 +268,19 @@ class MeshSosService extends SosService {
     if (!_btListening) {
       _btListening = true;
       _bluetooth.addListener(notifyListeners); // link status on home stays live
+      _bluetooth.addListener(_updateFerryNotice); // linked phones in the notice
     }
     try {
       await _bluetooth.startBluetooth();
     } catch (_) {
       // No Bluetooth (emulator, tests): the phone can still upload directly.
     }
-    _netSub ??= Connectivity().onConnectivityChanged.listen((_) => _tick());
+    _netSub ??= Connectivity().onConnectivityChanged.listen((_) {
+      // New network (e.g. just joined the laptop's hotspot): look right away.
+      _nextSearch = DateTime(2000);
+      _searchEvery = _searchFirst;
+      _tick();
+    });
     _timer ??= Timer.periodic(const Duration(seconds: 10), (_) => _tick());
     unawaited(_listenForPlatform());
     unawaited(_tick());
@@ -287,8 +314,13 @@ class MeshSosService extends SosService {
   /// Online = the platform answers `/health` within 3 s. If it does, upload
   /// the queue and bring back receipts.
   Future<void> _tick() async {
-    if (_syncing) return;
+    if (_syncing) {
+      // Something new arrived mid-sync: run once more right after.
+      _syncAgain = true;
+      return;
+    }
     _syncing = true;
+    _syncAgain = false;
     try {
       final was = _online;
       final wasLocation = _locationOn;
@@ -297,14 +329,45 @@ class MeshSosService extends SosService {
       } catch (_) {}
       if (wasLocation != _locationOn) notifyListeners();
       _online = await _platformAnswers();
+      if (!_online) unawaited(_searchPlatform());
       if (_online) {
         try {
           await _gateway.syncWithServer();
-        } catch (_) {}
+        } catch (e) {
+          // Kept visible for diagnosis on site (long-press "نداء").
+          _bluetooth.addLog('upload failed: $e');
+        }
       }
       await _refresh(force: was != _online);
     } finally {
       _syncing = false;
+    }
+    if (_syncAgain) unawaited(_tick());
+  }
+
+  /// The saved address doesn't answer: look for the platform on the Wi-Fi or
+  /// hotspot this phone is on. Backs off (30 s → 5 min) while nothing answers,
+  /// so a phone on some other Wi-Fi doesn't keep probing it.
+  Future<void> _searchPlatform() async {
+    if (_searching || DateTime.now().isBefore(_nextSearch)) return;
+    _searching = true;
+    try {
+      final saved = Uri.tryParse(_gateway.apiBaseUrl);
+      final ports = {8000, if (saved != null && saved.hasPort) saved.port}.toList();
+      final found = await PlatformFinder.find(ports: ports);
+      if (found != null && !_online) {
+        _searchEvery = _searchFirst;
+        _nextSearch = DateTime.now().add(_searchEvery);
+        await setServerUrl(found); // saved for next time, and syncs now
+        return;
+      }
+      _nextSearch = DateTime.now().add(_searchEvery);
+      final doubled = _searchEvery * 2;
+      _searchEvery = doubled > _searchMax ? _searchMax : doubled;
+    } catch (_) {
+      _nextSearch = DateTime.now().add(_searchEvery);
+    } finally {
+      _searching = false;
     }
   }
 
@@ -321,6 +384,9 @@ class MeshSosService extends SosService {
 
   void _onMeshChanged() {
     unawaited(_refresh(force: true));
+    // A phone that reaches the platform uploads what it was just handed now,
+    // not at the next 10 s tick.
+    if (_online) unawaited(_tick());
   }
 
   /// Rebuilds [active] and the carry counter from the local queue.
@@ -345,7 +411,31 @@ class MeshSosService extends SosService {
     _active = latest;
     _carrying = (await _db.getFerryCounters()).relayedSos;
     if (force || before != (_active?.id, _active?.status, _carrying)) notifyListeners();
+    _updateFerryNotice();
   }
+
+  String _ferryNotice = '';
+
+  /// Ferry Mode's notification says what this phone is doing for others.
+  void _updateFerryNotice() {
+    final waiting = _active != null && _active!.status == SosStatus.saved;
+    final title = waiting ? 'نداؤك محفوظ · يُرسَل عند أول اتصال' : 'نداء · وضع الناقل يعمل';
+    final parts = <String>[
+      if (_carrying > 0) 'يحمل ${_count(_carrying)} لأسر أخرى' else 'يمرّر النداءات عبر الهواتف القريبة',
+      if (nearbyPhones > 0) 'متصل بـ $nearbyPhones ${nearbyPhones == 1 ? 'هاتف' : 'هواتف'}',
+    ];
+    final text = parts.join(' · ');
+    if ('$title|$text' == _ferryNotice) return;
+    _ferryNotice = '$title|$text';
+    unawaited(_bluetooth.updateFerryNotice(title, text));
+  }
+
+  static String _count(int n) => switch (n) {
+        1 => 'نداءً واحدًا',
+        2 => 'نداءين',
+        <= 10 => '$n نداءات',
+        _ => '$n نداءً',
+      };
 
   static SosStatus _status(String s) => switch (s) {
         'RECEIVED' => SosStatus.received,
@@ -369,7 +459,10 @@ class MeshSosService extends SosService {
     _netSub?.cancel();
     _discovery?.close();
     _bluetooth.removeListener(notifyListeners);
+    _bluetooth.removeListener(_updateFerryNotice);
     _bluetooth.dispose();
+    _apkShare.removeListener(notifyListeners);
+    _apkShare.dispose();
     unawaited(_db.close());
     super.dispose();
   }
